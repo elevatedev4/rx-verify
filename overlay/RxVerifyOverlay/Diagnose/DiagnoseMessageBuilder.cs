@@ -46,9 +46,12 @@ public static class DiagnoseMessageBuilder
     }
 
     /// <summary>The message(s) to send. One message when it fits; otherwise numbered parts.</summary>
-    public static IReadOnlyList<string> BuildParts(string buildSummary, IReadOnlyList<string> bodyLines, int maxChars = MaxMessageChars, int maxParts = MaxParts)
+    public static IReadOnlyList<string> BuildParts(string buildSummary, IReadOnlyList<string> bodyLines, int maxChars = MaxMessageChars, int maxParts = MaxParts) =>
+        BuildPartsWithFirstLine(FirstLine(buildSummary), bodyLines, maxChars, maxParts);
+
+    /// <summary>Same splitting with a caller-chosen first line (the "Record steps" feature reuses this; Diagnose's own first line is unchanged).</summary>
+    public static IReadOnlyList<string> BuildPartsWithFirstLine(string first, IReadOnlyList<string> bodyLines, int maxChars = MaxMessageChars, int maxParts = MaxParts)
     {
-        var first = FirstLine(buildSummary);
 
         // One message?
         var single = new StringBuilder(first);

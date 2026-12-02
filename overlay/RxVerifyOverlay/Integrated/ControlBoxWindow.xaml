@@ -381,6 +381,9 @@
                         <Button Content="Copy (safe)" Margin="0,0,4,0" Click="OnCopyLogsNoHipaaClick" ToolTip="Copy logs (no HIPAA)" />
                         <!-- Diagnose: structure-only capture of Pioneer's windows after a 5 second countdown (Ctrl+Alt+D captures immediately); previewed, sent to HQ only on Send. See Diagnose/DiagnoseController.cs. -->
                         <Button x:Name="DiagnoseButton" Content="Diagnose" Click="OnDiagnoseClick" ToolTip="Capture Pioneer's window structure (no text) after a 5 second countdown; Ctrl+Alt+D captures immediately" />
+                        <!-- Record steps: records the click path of a report run (control types and ids, all text hidden); previewed, sent to HQ only on Send. See Recorder/RecorderController.cs. -->
+                        <Button x:Name="RecordStepsButton" Content="Record steps" Margin="4,0,0,0" Click="OnRecordStepsClick" AutomationProperties.AutomationId="RecordStepsButton"
+                                ToolTip="Record how you run a report (all text hidden); you preview it before anything is sent" />
                     </WrapPanel>
                     <!--
                         W-T92 round 4 (Will: "Put the current build in the

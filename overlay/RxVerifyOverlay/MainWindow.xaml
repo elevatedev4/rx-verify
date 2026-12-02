@@ -703,6 +703,15 @@
                     <Button x:Name="DiagnoseButton" Content="Diagnose" Margin="0,0,6,0" Click="OnDiagnoseClick"
                             ToolTip="Capture Pioneer's window structure (no text) after a 5 second countdown; Ctrl+Alt+D captures immediately. Nothing is sent until you click Send." />
                     <!--
+                        Record steps: you run a report in Pioneer once; Rx Verify records
+                        which windows, controls and shortcut keys (typed text never, all
+                        on-screen text hidden), shows exactly what would be sent, and
+                        sends to HQ only when Send is clicked. Reads "Stop recording"
+                        while recording. See Recorder/RecorderController.cs.
+                    -->
+                    <Button x:Name="RecordStepsButton" Content="Record steps" Margin="0,0,6,0" Click="OnRecordStepsClick"
+                            AutomationProperties.AutomationId="RecordStepsButton" />
+                    <!--
                         W-T11 item 3: DEFAULT ON — checked by construction
                         (IsChecked="True") so watching begins automatically
                         at launch instead of requiring a manual click every
