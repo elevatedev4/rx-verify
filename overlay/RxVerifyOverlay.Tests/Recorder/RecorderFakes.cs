@@ -92,6 +92,20 @@ internal sealed class FakeRecorderSource : IRecorderSource
 
     public bool WindowExists(long hwnd) => !GoneWindows.Contains(hwnd);
 
+    public Dictionary<(int X, int Y), ClickWindow> Hits { get; } = new();
+    public Action? OnWindowAt { get; set; }
+    public int WindowAtCalls;
+    private readonly List<int> _windowAtThreads = new();
+    public IReadOnlyList<int> WindowAtThreadIds { get { lock (_windowAtThreads) return _windowAtThreads.ToList(); } }
+
+    public ClickWindow? WindowAt(int x, int y)
+    {
+        lock (_windowAtThreads) _windowAtThreads.Add(Environment.CurrentManagedThreadId);
+        Interlocked.Increment(ref WindowAtCalls);
+        OnWindowAt?.Invoke();
+        return Hits.TryGetValue((x, y), out var w) ? w : null;
+    }
+
     public RecTarget? TargetAt(int x, int y)
     {
         OnTargetAt?.Invoke();

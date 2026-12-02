@@ -117,6 +117,19 @@ public sealed class WindowsRecorderSource : IRecorderSource, IDisposable
 
     public bool WindowExists(long hwnd) => IsWindow(new IntPtr(hwnd));
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Pt { public int X; public int Y; }
+
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Pt point);
+
+    /// <summary>Called from the click thread only (WindowFromPoint can wait on a hung app). Win32 only: no UI Automation, no text.</summary>
+    public ClickWindow? WindowAt(int x, int y)
+    {
+        var h = WindowFromPoint(new Pt { X = x, Y = y });
+        if (h == IntPtr.Zero) return null;
+        return new ClickWindow(h.ToInt64(), PidOf(h), ClassOf(h));
+    }
+
     private bool IsPioneerPid(int pid)
     {
         var name = ProcessName(pid);

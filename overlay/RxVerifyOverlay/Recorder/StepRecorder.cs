@@ -95,7 +95,15 @@ public sealed class StepRecorder
             case RawKey key: OnKey(key); break;
             case RawTyped typed: OnTyped(typed); break;
             case RawWindow window: OnWindow(window); break;
+            case RawHookLost lost: OnHookLost(lost); break;
         }
+    }
+
+    private void OnHookLost(RawHookLost lost)
+    {
+        FlushPending();
+        _lastLeftClick = null;
+        Add(RecordedStep.Plain(lost.OffsetMs, $"(mouse hook stopped by Windows at +{Math.Max(0, lost.OffsetMs) / 1000}s)"));
     }
 
     /// <summary>Flushes the pending typing/other-app line and returns every step.</summary>

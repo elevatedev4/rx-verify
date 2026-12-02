@@ -36,7 +36,9 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
     private readonly Stopwatch _clock = new();
     private readonly ConcurrentDictionary<long, byte> _ignoredWindows = new();
 
-    private BlockingCollection<RawEvent>? _queue;
+    private BlockingCollection<RawEvent>? _front; // hook -> click thread
+    private Thread? _frontThread;
+    private BlockingCollection<RawEvent>? _queue; // click thread -> UIA worker
     private StepRecorder? _recorder;
     private Thread? _worker;
     private CancellationTokenSource? _autoStopCts;
@@ -47,7 +49,8 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
     private volatile bool _abort;
     private int _enqueued;
     private int _processed;
-    private int _dropped;
+    private int _droppedFront;
+    private int _droppedMain;
 
     public RecordingRunner(
         IRecorderSource source,
@@ -91,12 +94,12 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
 
     public void Post(RawEvent e)
     {
-        var queue = _queue;
+        var queue = _front;
         if (queue is null) return;
         try
         {
             if (queue.TryAdd(e)) Interlocked.Increment(ref _enqueued);
-            else Interlocked.Increment(ref _dropped); // queue full: counted, and the result says so
+            else Interlocked.Increment(ref _droppedFront); // queue full: counted, and the result says so
         }
         catch
         {
@@ -118,6 +121,7 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
             _started = true;
         }
 
+        _front = new BlockingCollection<RawEvent>(QueueCapacity);
         _queue = new BlockingCollection<RawEvent>(QueueCapacity);
         _recorder = new StepRecorder(_source, _pioneerProcessNames, _includeNames, hwnd => _ignoredWindows.ContainsKey(hwnd), () => _clock.ElapsedMilliseconds);
         _startedUtc = DateTime.UtcNow;
@@ -125,6 +129,8 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
 
         _worker = new Thread(WorkerLoop) { IsBackground = true, Name = "RxVerifyRecorderWorker" };
         _worker.Start();
+        _frontThread = new Thread(FrontLoop) { IsBackground = true, Name = "RxVerifyRecorderClicks", Priority = ThreadPriority.AboveNormal };
+        _frontThread.Start();
 
         try
         {
@@ -136,7 +142,9 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
             lock (_gate) { _stopped = true; _finished = true; }
             _abort = true;
             try { _hooks.Uninstall(); } catch { /* best effort */ }
+            try { _front!.CompleteAdding(); } catch { /* best effort */ }
             try { _queue.CompleteAdding(); } catch { /* best effort */ }
+            _frontThread.Join(TimeSpan.FromSeconds(2));
             _worker.Join(TimeSpan.FromSeconds(2));
             throw;
         }
@@ -181,6 +189,9 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
         var incomplete = false;
         try
         {
+            // Hooks are out, so nothing new arrives. The click thread forwards what it holds (in order), then the worker finishes the rest.
+            _front?.CompleteAdding();
+            if (_frontThread is not null && !_frontThread.Join(_drainTimeout)) incomplete = true;
             _queue?.CompleteAdding();
             if (_worker is not null && !_worker.Join(_drainTimeout)) incomplete = true;
         }
@@ -209,10 +220,10 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
             incomplete = true;
         }
 
-        var unprocessed = incomplete ? Math.Max(0, Volatile.Read(ref _enqueued) - Volatile.Read(ref _processed)) : 0;
+        var unprocessed = incomplete ? Math.Max(0, Volatile.Read(ref _enqueued) - Volatile.Read(ref _processed) - Volatile.Read(ref _droppedMain)) : 0;
         lock (_gate) _finished = true;
         return new RecordingResult(steps, _startedUtc, duration, _includeNames, reason, capped, incomplete,
-            Volatile.Read(ref _dropped), unprocessed);
+            Volatile.Read(ref _droppedFront) + Volatile.Read(ref _droppedMain), unprocessed);
     }
 
     /// <summary>App exit / abandon: stop and throw the recording away.</summary>
@@ -221,6 +232,48 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
         try { Stop(RecorderStopReason.Dispose); }
         catch { /* exit-time cleanup must never throw */ }
         try { _autoStopCts?.Dispose(); } catch { /* best effort */ }
+    }
+
+    /// <summary>
+    /// The click thread: takes every event the hooks queued, in order, straight away. For a click it asks
+    /// Windows which window is under the point (that can wait on a hung app, which is why it is not done
+    /// inside the hook, and why it is not on the UI Automation worker either: a slow UIA read must not delay
+    /// it). Then it hands the event on to the worker unchanged otherwise.
+    /// </summary>
+    private void FrontLoop()
+    {
+        var front = _front!;
+        var queue = _queue!;
+        try
+        {
+            foreach (var e in front.GetConsumingEnumerable())
+            {
+                if (_abort) break;
+                var next = e;
+                if (e is RawClick click)
+                {
+                    try
+                    {
+                        var hit = _source.WindowAt(click.X, click.Y);
+                        if (hit is not null) next = click with { Hwnd = hit.Hwnd, Pid = hit.Pid, WindowClass = hit.Class };
+                    }
+                    catch { /* keep the hook's foreground window only */ }
+                }
+
+                try
+                {
+                    if (!queue.TryAdd(next)) Interlocked.Increment(ref _droppedMain);
+                }
+                catch
+                {
+                    // The stop gave up waiting and completed the worker's queue: this event stays counted as not processed.
+                }
+            }
+        }
+        catch
+        {
+            // Queue disposed or completed under us.
+        }
     }
 
     private void WorkerLoop()

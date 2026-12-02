@@ -50,9 +50,8 @@ public sealed class WindowsRecorderHooks : IRecorderHooks
     [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr GetDesktopWindow();
-    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Pt point);
-    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(IntPtr hWnd, char[] name, int maxCount);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Pt point);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
     [DllImport("user32.dll")] private static extern int GetMessage(out Msg msg, IntPtr hWnd, uint min, uint max);
     [DllImport("user32.dll")] private static extern bool PeekMessage(out Msg msg, IntPtr hWnd, uint min, uint max, uint remove);
@@ -66,6 +65,9 @@ public sealed class WindowsRecorderHooks : IRecorderHooks
     private Thread? _thread;
     private uint _threadId;
     private IRecorderEventSink? _sink;
+    private long _mouseMessages; // every mouse message the hook saw: the watchdog compares it with the cursor moving
+    private RecorderHookWatchdog? _watchdog;
+    private Timer? _watchdogTimer;
 
     // Held in fields so the delegates are not garbage collected while Windows can still call them.
     private LowLevelProc? _mouseProc;
@@ -125,6 +127,7 @@ public sealed class WindowsRecorderHooks : IRecorderHooks
             _winEventProc = WinEventCallback;
             var module = GetModuleHandle(null);
 
+            _watchdog = new RecorderHookWatchdog();
             mouse = SetWindowsHookEx(WH_MOUSE_LL, _mouseProc, module, 0);
             keyboard = SetWindowsHookEx(WH_KEYBOARD_LL, _keyProc, module, 0);
             foreground = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _winEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
@@ -135,6 +138,7 @@ public sealed class WindowsRecorderHooks : IRecorderHooks
             report(all);
             ready.Set();
             if (!all) return; // the finally block removes whatever did install
+            _watchdogTimer = new Timer(_ => WatchdogTick(), null, 2000, 2000);
 
             while (GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
             {
@@ -150,10 +154,30 @@ public sealed class WindowsRecorderHooks : IRecorderHooks
         finally
         {
             // Always removed here, on the thread that installed them.
+            try { _watchdogTimer?.Dispose(); } catch { /* best effort */ }
+            _watchdogTimer = null;
             if (mouse != IntPtr.Zero) UnhookWindowsHookEx(mouse);
             if (keyboard != IntPtr.Zero) UnhookWindowsHookEx(keyboard);
             if (foreground != IntPtr.Zero) UnhookWinEvent(foreground);
             if (showHide != IntPtr.Zero) UnhookWinEvent(showHide);
+        }
+    }
+
+    /// <summary>Every 2 s: the cursor moved but the mouse hook saw nothing twice in a row = Windows dropped the hook.</summary>
+    private void WatchdogTick()
+    {
+        try
+        {
+            var sink = _sink;
+            var watchdog = _watchdog;
+            if (sink is null || watchdog is null || !GetCursorPos(out var p)) return;
+            bool lost;
+            lock (watchdog) lost = watchdog.Check(p.X, p.Y, Interlocked.Read(ref _mouseMessages));
+            if (lost) sink.Post(new RawHookLost(sink.NowMs));
+        }
+        catch
+        {
+            // A timer callback must never throw.
         }
     }
 
@@ -167,25 +191,15 @@ public sealed class WindowsRecorderHooks : IRecorderHooks
             if (nCode >= 0 && sink is not null)
             {
                 var msg = wParam.ToInt32();
+                Interlocked.Increment(ref _mouseMessages);
                 if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN)
                 {
                     var x = Marshal.ReadInt32(lParam, 0);
                     var y = Marshal.ReadInt32(lParam, 4);
-                    // Cheap Win32 only (no UI Automation here): which window is under the point right now, its process and class.
-                    long hwnd = 0;
-                    var pid = 0;
-                    string? cls = null;
-                    var h = WindowFromPoint(new Pt { X = x, Y = y });
-                    if (h != IntPtr.Zero)
-                    {
-                        hwnd = h.ToInt64();
-                        GetWindowThreadProcessId(h, out var p);
-                        pid = (int)p;
-                        var buffer = new char[128];
-                        var n = GetClassNameW(h, buffer, buffer.Length);
-                        if (n > 0) cls = new string(buffer, 0, n);
-                    }
-                    sink.Post(new RawClick(sink.NowMs, x, y, msg == WM_LBUTTONDOWN ? RecMouseButton.Left : RecMouseButton.Right, hwnd, pid, cls));
+                    // Only the point, the button, the time and the foreground window (GetForegroundWindow never waits on
+                    // another app). WindowFromPoint can wait on a hung app and stall every mouse in the system, so the
+                    // click thread does that, not this callback.
+                    sink.Post(new RawClick(sink.NowMs, x, y, msg == WM_LBUTTONDOWN ? RecMouseButton.Left : RecMouseButton.Right, GetForegroundWindow().ToInt64()));
                 }
             }
         }

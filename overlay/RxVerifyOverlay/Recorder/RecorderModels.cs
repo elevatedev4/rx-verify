@@ -23,11 +23,12 @@ public enum RecWindowChange { Opened, Closed, Foreground }
 public abstract record RawEvent(long OffsetMs);
 
 /// <summary>
-/// A mouse press. Besides the point it carries what the hook could read cheaply with plain Win32 at
-/// click time (no UI Automation there): the window under the point (WindowFromPoint), its process id
-/// and class name. If the window is gone, or a different process now sits under the point, by the time
-/// the worker gets to the click, the step says "(target closed)" / "(target changed)" instead of
-/// describing whatever is there now. A class name is a window class, never text.
+/// A mouse press. The HOOK only knows the point, the button, the time and the foreground window (Hwnd, the
+/// only Win32 call it makes that cannot block on another app). A dedicated click thread then asks which
+/// window is under the point (WindowFromPoint can wait on a hung app, so never in the hook) and fills in
+/// Hwnd, Pid and WindowClass. If that window is gone, or a different process now sits under the point, by
+/// the time the worker gets to the click, the step says "(target closed)" / "(target changed)" instead of
+/// describing whatever is there now.
 /// </summary>
 public sealed record RawClick(long OffsetMs, int X, int Y, RecMouseButton Button, long Hwnd = 0, int Pid = 0, string? WindowClass = null) : RawEvent(OffsetMs);
 
@@ -36,6 +37,12 @@ public sealed record RawKey(long OffsetMs, string Name) : RawEvent(OffsetMs);
 public sealed record RawTyped(long OffsetMs) : RawEvent(OffsetMs);
 
 public sealed record RawWindow(long OffsetMs, RecWindowChange Change, long Hwnd) : RawEvent(OffsetMs);
+
+/// <summary>The hook watchdog saw the mouse move while the mouse hook delivered nothing: Windows removed the hook.</summary>
+public sealed record RawHookLost(long OffsetMs) : RawEvent(OffsetMs);
+
+/// <summary>The window under a point, as plain Win32 reports it (no UI Automation).</summary>
+public sealed record ClickWindow(long Hwnd, int Pid, string? Class);
 
 /// <summary>One ancestor of a control (nearest first in <see cref="RecTarget.Ancestors"/>). Raw strings; the recorder sanitizes them.</summary>
 public sealed record RecAncestor(string? ControlType, string? ClassName, string? AutomationId);
@@ -88,6 +95,12 @@ public interface IRecorderSource
     RecTarget? FocusedTarget();
 
     RecWindowInfo? Window(long hwnd);
+
+    /// <summary>
+    /// The window under a screen point (WindowFromPoint, its process and class), or null. Plain Win32 and it can
+    /// wait on a hung app, so it is called only from the click thread, never from a hook callback.
+    /// </summary>
+    ClickWindow? WindowAt(int x, int y);
 
     /// <summary>True while the window handle still names a window.</summary>
     bool WindowExists(long hwnd);
