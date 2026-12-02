@@ -461,6 +461,25 @@ public static class SaveAsDialogDetector
     }
 
     /// <summary>
+    /// The never-target list as it must stand when the Save As wait begins:
+    /// everything captured earlier plus the windows known now (Pioneer's main
+    /// window, the preview / report window, Search Drawers). A window that
+    /// opened after the first capture - the POS report window, which appears
+    /// after the Alt+O snapshot - is therefore always on it. Nothing is ever
+    /// dropped; zero handles are ignored.
+    /// </summary>
+    public static IReadOnlyList<IntPtr> RefreshNeverTargets(IReadOnlyCollection<IntPtr>? captured, params IntPtr[] knownNow)
+    {
+        var result = new List<IntPtr>();
+        foreach (var handle in (captured ?? Array.Empty<IntPtr>()).Concat(knownNow ?? Array.Empty<IntPtr>()))
+        {
+            if (handle != IntPtr.Zero && !result.Contains(handle)) result.Add(handle);
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// One look at the desktop, both routes: every accepted top-level dialog plus
     /// every accepted Pioneer-owned / Pioneer-hosted one, then <see cref="Select"/>
     /// (one match: that one; several: the single Pioneer-related one, else none).

@@ -410,6 +410,45 @@ public class SaveAsRouteTests
             Assert.Null(selection.Chosen);
             Assert.Equal(0, selection.CandidateCount);
         }
+
+        [Fact]
+        public void NeverTargetsRefreshedBeforeTheWaitCoverAReportWindowThatOpenedAfterTheFirstCapture()
+        {
+            // POS Summary: the first capture is at Alt+O, when only the main window and Search Drawers exist.
+            var capturedAtAltO = Handles(Main, Drawers);
+
+            // The report window opens afterwards. Worst case on purpose: it is only in Pioneer's own window
+            // list, dialog-class, titled "Save", new since the snapshot, with an Edit and a Save button.
+            var d = BeforeTheClick();
+            var top = d.Snapshot.VisibleTopLevelHandles();
+            var pioneer = d.Snapshot.VisibleHandles();
+            d.OwnedOnly(ReportWindow, "Save");
+            d.SaveDialogControls(ReportWindow);
+
+            // With the list as first captured it would qualify...
+            Assert.NotNull(SaveAsDialogDetector.Locate(d.Snapshot, top, pioneer, capturedAtAltO, PioneerPid, d.ChildrenOf).Chosen);
+
+            // ...refreshed with the windows known when the wait begins, it never does.
+            var refreshed = SaveAsDialogDetector.RefreshNeverTargets(
+                capturedAtAltO, new IntPtr(Main), new IntPtr(ReportWindow), new IntPtr(Drawers));
+
+            Assert.True(Handles(Main, Drawers, ReportWindow).SetEquals(refreshed));
+            Assert.Equal(3, refreshed.Count);
+            Assert.Null(SaveAsDialogDetector.Locate(d.Snapshot, top, pioneer, refreshed, PioneerPid, d.ChildrenOf).Chosen);
+        }
+
+        [Fact]
+        public void RefreshingNeverTargetsNeverDropsOneAndIgnoresZeroHandles()
+        {
+            var refreshed = SaveAsDialogDetector.RefreshNeverTargets(Handles(Main, Preview), IntPtr.Zero, new IntPtr(Preview), IntPtr.Zero);
+            Assert.True(Handles(Main, Preview).SetEquals(refreshed));
+            Assert.Equal(2, refreshed.Count);
+
+            var fromNothing = SaveAsDialogDetector.RefreshNeverTargets(null, new IntPtr(Main), IntPtr.Zero, new IntPtr(Main));
+            Assert.Equal(new[] { new IntPtr(Main) }, fromNothing);
+
+            Assert.Empty(SaveAsDialogDetector.RefreshNeverTargets(null));
+        }
     }
 
     public class WaitClockTests
