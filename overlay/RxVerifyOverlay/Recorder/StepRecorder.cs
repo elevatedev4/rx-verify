@@ -32,7 +32,14 @@ public sealed class StepRecorder
     public const int MaxSteps = 5000;
 
     public const string OtherAppLine = "activity in another app";
-    public const string FileDialogClass = "#32770";
+    public const string FileDialogClass = RecorderScope.FileDialogClass;
+
+    /// <summary>A click the worker only reaches this long after it happened is marked "(late)": the screen may have moved on.</summary>
+    public const int LateAfterMs = 1000;
+
+    public const string LateMarker = "(late)";
+    public const string ClosedMarker = "(target closed)";
+    public const string ChangedMarker = "(target changed)";
 
     /// <summary>Two left clicks this close in time and space are one double click.</summary>
     public const int DoubleClickMs = 500;
@@ -52,14 +59,26 @@ public sealed class StepRecorder
     private Func<string, RecordedStep>? _lastClickBuilder;
 
     private readonly Func<long, bool> _isIgnoredWindow;
+    private readonly Func<long>? _nowMs;
 
-    public StepRecorder(IRecorderSource source, IReadOnlyCollection<string> pioneerProcessNames, bool includeNames, Func<long, bool>? isIgnoredWindow = null)
+    /// <param name="nowMs">The recording clock (ms since start); with it a click handled long after it happened is marked "(late)".</param>
+    public StepRecorder(IRecorderSource source, IReadOnlyCollection<string> pioneerProcessNames, bool includeNames,
+        Func<long, bool>? isIgnoredWindow = null, Func<long>? nowMs = null)
     {
         _source = source;
         _pioneerProcessNames = pioneerProcessNames;
         _includeNames = includeNames;
         _isIgnoredWindow = isIgnoredWindow ?? (_ => false);
+        _nowMs = nowMs;
     }
+
+    private bool WindowStillThere(long hwnd)
+    {
+        try { return _source.WindowExists(hwnd); }
+        catch { return true; } // unknown: let UI Automation decide
+    }
+
+    private bool IsPioneerPid(int pid) => ProcInfo(pid).IsPioneer;
 
     public bool Capped { get; private set; }
 
@@ -83,31 +102,81 @@ public sealed class StepRecorder
     public IReadOnlyList<RecordedStep> Finish()
     {
         FlushPending();
-        return _steps.ToList();
+        return Snapshot();
+    }
+
+    /// <summary>
+    /// A copy of the steps so far, safe to take from another thread while the worker is still inside
+    /// <see cref="Process"/> (used when the drain times out). It does not flush a pending typing/other-app line.
+    /// </summary>
+    public IReadOnlyList<RecordedStep> Snapshot()
+    {
+        lock (_steps) return _steps.ToList();
     }
 
     // ---- clicks ----
 
     private void OnClick(RawClick click)
     {
-        var target = Safe(() => _source.TargetAt(click.X, click.Y));
-        if (target is not null && IsOwnRecordingControl(target))
+        // The pill is a window of ours: a click on it (seen by its handle, no UI Automation needed) is never recorded.
+        if (click.Hwnd != 0 && _isIgnoredWindow(click.Hwnd)) return;
+
+        var late = _nowMs is not null && _nowMs() - click.OffsetMs > LateAfterMs;
+
+        // Resolve what was clicked. The hook noted the window under the point at click time; if that window
+        // is gone (or another process sits under the point now) we must not describe whatever is there now.
+        string? lost = null;
+        RecTarget? target = null;
+        if (click.Hwnd != 0 && !WindowStillThere(click.Hwnd))
         {
-            // The click that stops the recording is not part of the recording.
-            return;
+            lost = ClosedMarker;
+        }
+        else
+        {
+            target = Safe(() => _source.TargetAt(click.X, click.Y));
+            if (target is not null && IsOwnRecordingControl(target))
+            {
+                // The click that stops the recording is not part of the recording.
+                return;
+            }
+            if (target is not null && click.Pid != 0 && target.Pid != 0 && target.Pid != click.Pid)
+            {
+                target = null;
+                lost = ChangedMarker;
+            }
         }
 
-        if (target is null || !InScope(target))
+        var suffix = late ? " " + LateMarker : "";
+        Func<string, RecordedStep> builder;
+        if (lost is not null)
         {
-            MarkOther(click.OffsetMs);
-            _lastLeftClick = null;
-            return;
+            // Scope from what the hook saw (process id, window class): a closed Pioneer window is still Pioneer activity.
+            if (!RecorderScope.InScope(click.Pid, Array.Empty<int>(), click.WindowClass, _source.SelfPid, IsPioneerPid))
+            {
+                MarkOther(click.OffsetMs);
+                _lastLeftClick = null;
+                return;
+            }
+            FlushPending();
+            var proc = ProcInfo(click.Pid).Name;
+            var cls = DiagnoseSanitizer.ClassName(click.WindowClass);
+            var offset = click.OffsetMs;
+            builder = w => RecordedStep.Plain(offset, $"click {w} proc={proc} win={cls} {lost}{suffix}");
         }
+        else
+        {
+            if (target is null || !InScope(target))
+            {
+                MarkOther(click.OffsetMs);
+                _lastLeftClick = null;
+                return;
+            }
 
-        FlushPending();
+            FlushPending();
 
-        // The step is built here, from the raw target, and only its sanitized parts are kept.
-        var builder = BuildClickStep(click.OffsetMs, target);
+            // The step is built here, from the raw target, and only its sanitized parts are kept.
+            builder = BuildClickStep(click.OffsetMs, target, suffix);
+        }
         var word = click.Button == RecMouseButton.Right ? "right" : "left";
 
         if (click.Button == RecMouseButton.Left &&
@@ -118,7 +187,7 @@ public sealed class StepRecorder
             Math.Abs(click.Y - last.Y) <= DoubleClickPixels &&
             _lastClickBuilder is not null)
         {
-            _steps[last.Index] = _lastClickBuilder("double");
+            lock (_steps) _steps[last.Index] = _lastClickBuilder("double");
             _lastLeftClick = null;
             _lastClickBuilder = null;
             return;
@@ -143,7 +212,7 @@ public sealed class StepRecorder
         t.AutomationId == RecorderIds.Pill || t.AutomationId == RecorderIds.RecordButton;
 
     /// <summary>Returns a function that makes the click step for a given button word ("left", "right", "double").</summary>
-    private Func<string, RecordedStep> BuildClickStep(long offset, RecTarget t)
+    private Func<string, RecordedStep> BuildClickStep(long offset, RecTarget t, string suffix)
     {
         var proc = ProcInfo(t.Pid).Name;
         var win = DiagnoseSanitizer.ClassName(t.TopClass);
@@ -153,12 +222,15 @@ public sealed class StepRecorder
         var path = AncestorPath(t.Ancestors);
 
         // The label rule runs on the raw name right here; only the kept name (if any) and the length survive.
-        var kept = RecorderLabelRule.Keep(_includeNames, t.ControlType, t.Ancestors, t.Name);
+        // Names are only ever kept for Pioneer's own controls: not another app, not Rx Verify, not a common dialog (#32770).
+        var pioneerControl = ProcInfo(t.Pid).IsPioneer &&
+            !string.Equals(t.TopClass, RecorderScope.FileDialogClass, StringComparison.Ordinal);
+        var kept = RecorderLabelRule.Keep(_includeNames, pioneerControl, t.ControlType, t.Ancestors, t.Name);
         var labelLength = t.Name?.Length ?? 0;
 
         return word => new RecordedStep(
             offset,
-            $"click {word} proc={proc} win={win} {type} class={cls} id={id} path={path}",
+            $"click {word} proc={proc} win={win} {type} class={cls} id={id} path={path}{suffix}",
             kept,
             labelLength);
     }
@@ -293,27 +365,22 @@ public sealed class StepRecorder
 
     private bool Add(RecordedStep step)
     {
-        if (_steps.Count >= MaxSteps)
+        lock (_steps)
         {
-            Capped = true;
-            return false;
+            if (_steps.Count >= MaxSteps)
+            {
+                Capped = true;
+                return false;
+            }
+            _steps.Add(step);
+            return true;
         }
-        _steps.Add(step);
-        return true;
     }
 
     private bool InScope(RecTarget t) => InScope(t.Pid, t.OwnerPids, t.TopClass);
 
-    private bool InScope(int pid, IReadOnlyList<int> ownerPids, string? topClass)
-    {
-        if (pid != 0 && pid == _source.SelfPid) return true;
-        if (ProcInfo(pid).IsPioneer) return true;
-        foreach (var ownerPid in ownerPids)
-        {
-            if (ProcInfo(ownerPid).IsPioneer) return true;
-        }
-        return string.Equals(topClass, FileDialogClass, StringComparison.Ordinal);
-    }
+    private bool InScope(int pid, IReadOnlyList<int> ownerPids, string? topClass) =>
+        RecorderScope.InScope(pid, ownerPids, topClass, _source.SelfPid, IsPioneerPid);
 
     private (string Name, bool IsPioneer) ProcInfo(int pid)
     {

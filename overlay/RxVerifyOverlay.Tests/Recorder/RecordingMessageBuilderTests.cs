@@ -143,6 +143,7 @@ public class RecordingMessageBuilderTests
 
         Assert.Contains("15 minute limit", body);
         Assert.Contains("later steps are not listed", body);
-        Assert.Contains("could not be read in time", body);
+        Assert.DoesNotContain("last steps", body);
+        Assert.Contains("every event was processed", body);
     }
 }

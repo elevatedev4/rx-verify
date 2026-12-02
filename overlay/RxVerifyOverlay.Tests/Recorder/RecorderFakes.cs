@@ -77,6 +77,8 @@ internal sealed class FakeRecorderSource : IRecorderSource
     };
 
     public bool Throw { get; set; }
+    public HashSet<long> GoneWindows { get; } = new();
+    public Action? OnTargetAt { get; set; }
     public int Calls;
     private readonly List<int> _threadIds = new();
     public IReadOnlyList<int> ThreadIds { get { lock (_threadIds) return _threadIds.ToList(); } }
@@ -88,8 +90,11 @@ internal sealed class FakeRecorderSource : IRecorderSource
         if (Throw) throw new InvalidOperationException("source failure");
     }
 
+    public bool WindowExists(long hwnd) => !GoneWindows.Contains(hwnd);
+
     public RecTarget? TargetAt(int x, int y)
     {
+        OnTargetAt?.Invoke();
         Note();
         return Targets.TryGetValue((x, y), out var t) ? t : null;
     }

@@ -206,7 +206,11 @@ public class DiagnoseSessionTests
             Assert.Equal("rx-verify", doc.RootElement.GetProperty("app").GetString());
             Assert.Equal(parts[i], doc.RootElement.GetProperty("message").GetString());
             Assert.Equal("deadbeef", doc.RootElement.GetProperty("commit").GetString());
-            foreach (var prop in doc.RootElement.EnumerateObject()) Fakes.AssertNoLeak(prop.Value.ToString(), "HTTP payload " + prop.Name);
+            // Leak-check only the fields built from the capture. createdAt is the real clock (digits that can
+            // coincide with a fake string), so it is only checked to be a valid timestamp.
+            foreach (var name in new[] { "message", "app", "commit" })
+                Fakes.AssertNoLeak(doc.RootElement.GetProperty(name).ToString(), "HTTP payload " + name);
+            Assert.True(DateTime.TryParse(doc.RootElement.GetProperty("createdAt").GetString(), out _));
         }
     }
 

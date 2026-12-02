@@ -25,6 +25,10 @@ public sealed class WindowsRecorderSource : IRecorderSource, IDisposable
     private UIA3Automation? _automation;
     private ITreeWalker? _walker;
 
+    private readonly IReadOnlyCollection<string> _pioneerNames;
+
+    public WindowsRecorderSource(IReadOnlyCollection<string> pioneerProcessNames) => _pioneerNames = pioneerProcessNames;
+
     public int SelfPid { get; } = Environment.ProcessId;
 
     public void Dispose()
@@ -95,11 +99,33 @@ public sealed class WindowsRecorderSource : IRecorderSource, IDisposable
         var h = new IntPtr(hwnd);
         if (!IsWindow(h)) return null;
         var owner = GetWindow(h, GW_OWNER);
+        var pid = PidOf(h);
+        var cls = ClassOf(h);
+        var ownerPids = OwnerPids(h);
+
+        // Length only (the caption text is never fetched), and only for windows the recorder will describe:
+        // another app's window is never sent a message, it only becomes "activity in another app".
         int titleLength = 0;
-        // Length only: the caption text is never fetched.
-        var ok = SendMessageTimeout(h, WM_GETTEXTLENGTH, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 250, out var length);
-        if (ok != IntPtr.Zero) titleLength = (int)Math.Max(0, length.ToInt64());
-        return new RecWindowInfo(PidOf(h), ClassOf(h), owner == IntPtr.Zero ? null : ClassOf(owner), owner != IntPtr.Zero, titleLength, OwnerPids(h));
+        var inScope = RecorderScope.InScope(pid, ownerPids, cls, SelfPid, IsPioneerPid);
+        if (inScope)
+        {
+            var ok = SendMessageTimeout(h, WM_GETTEXTLENGTH, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 250, out var length);
+            if (ok != IntPtr.Zero) titleLength = (int)Math.Max(0, length.ToInt64());
+        }
+        return new RecWindowInfo(pid, cls, owner == IntPtr.Zero ? null : ClassOf(owner), owner != IntPtr.Zero, titleLength, ownerPids);
+    }
+
+    public bool WindowExists(long hwnd) => IsWindow(new IntPtr(hwnd));
+
+    private bool IsPioneerPid(int pid)
+    {
+        var name = ProcessName(pid);
+        if (string.IsNullOrEmpty(name)) return false;
+        foreach (var n in _pioneerNames)
+        {
+            if (string.Equals(n, name, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
     }
 
     public string? ProcessName(int pid)
@@ -130,20 +156,45 @@ public sealed class WindowsRecorderSource : IRecorderSource, IDisposable
 
     public RecTarget? FocusedTarget()
     {
+        // Runs once per keystroke: Win32 for the window (foreground, its class and owners), then ONE UI Automation
+        // read of the focused element's control type, id and process. No ancestor walk, no name.
+        var fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return null;
+        var root = GetAncestor(fg, GA_ROOT);
+        if (root == IntPtr.Zero) root = fg;
+
+        var pid = PidOf(root);
+        string? controlType = null;
+        string? automationId = null;
+        string? className = null;
         try
         {
-            var (automation, walker) = Uia();
+            var (automation, _) = Uia();
             var element = automation.FocusedElement();
-            if (element is not null) return Describe(element, walker);
+            if (element is not null)
+            {
+                var elementPid = Safe(() => element.Properties.ProcessId.ValueOrDefault, 0);
+                if (elementPid != 0) pid = elementPid;
+                controlType = Safe(() => element.Properties.ControlType.ValueOrDefault.ToString(), null);
+                automationId = Safe(() => element.Properties.AutomationId.ValueOrDefault, null);
+                className = Safe(() => element.Properties.ClassName.ValueOrDefault, null);
+            }
         }
         catch
         {
-            // Fall back to the foreground window below.
+            // Window-level information only.
         }
 
-        var fg = GetForegroundWindow();
-        if (fg == IntPtr.Zero) return null;
-        return new RecTarget { Pid = PidOf(fg), TopHwnd = fg.ToInt64(), TopClass = ClassOf(fg), OwnerPids = OwnerPids(fg) };
+        return new RecTarget
+        {
+            Pid = pid,
+            TopHwnd = root.ToInt64(),
+            TopClass = ClassOf(root),
+            OwnerPids = OwnerPids(root),
+            ControlType = controlType,
+            ClassName = className,
+            AutomationId = automationId
+        };
     }
 
     private static RecTarget Describe(AutomationElement element, ITreeWalker walker)

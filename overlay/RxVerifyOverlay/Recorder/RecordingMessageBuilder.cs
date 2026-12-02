@@ -33,7 +33,14 @@ public static class RecordingMessageBuilder
         };
         lines.AddRange(result.Steps.Select(s => s.Render(shownNames)));
         if (result.CappedAtMaxSteps) lines.Add($"(recording stopped keeping steps at {StepRecorder.MaxSteps}; later steps are not listed)");
-        if (result.IncompleteDrain) lines.Add("(the last steps could not be read in time and are not listed)");
+        if (result.IncompleteDrain)
+        {
+            // The steps above are kept; only the events the stop could not wait for are missing.
+            lines.Add(result.UnprocessedEvents > 0
+                ? $"({result.UnprocessedEvents} later events not processed)"
+                : "(the recording ended before every event was processed)");
+        }
+        if (result.DroppedEvents > 0) lines.Add($"({result.DroppedEvents} events dropped)");
         return lines;
     }
 

@@ -24,7 +24,8 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
     /// <summary>Events waiting for the worker. A full queue drops new events rather than ever blocking a hook callback.</summary>
     private const int QueueCapacity = 20000;
 
-    private static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan DefaultDrainTimeout = TimeSpan.FromSeconds(10);
+    private readonly TimeSpan _drainTimeout;
 
     private readonly IRecorderSource _source;
     private readonly IRecorderHooks _hooks;
@@ -42,24 +43,43 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
     private DateTime _startedUtc;
     private bool _started;
     private bool _stopped;
+    private bool _finished;
+    private volatile bool _abort;
+    private int _enqueued;
+    private int _processed;
+    private int _dropped;
 
     public RecordingRunner(
         IRecorderSource source,
         IRecorderHooks hooks,
         IReadOnlyCollection<string> pioneerProcessNames,
         bool includeNames,
-        Func<TimeSpan, CancellationToken, Task>? delay = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null,
+        TimeSpan? drainTimeout = null)
     {
         _source = source;
         _hooks = hooks;
         _pioneerProcessNames = pioneerProcessNames;
         _includeNames = includeNames;
         _delay = delay ?? Task.Delay;
+        _drainTimeout = drainTimeout ?? DefaultDrainTimeout;
     }
 
     public bool IsRecording
     {
         get { lock (_gate) return _started && !_stopped; }
+    }
+
+    /// <summary>True from the moment Stop begins until its result is returned (hooks out, queue still being turned into steps).</summary>
+    public bool IsStopping
+    {
+        get { lock (_gate) return _stopped && !_finished; }
+    }
+
+    /// <summary>A runner is single use: it can start once, and a second Start (also while a stop is still draining) throws.</summary>
+    public bool CanStart
+    {
+        get { lock (_gate) return !_started; }
     }
 
     /// <summary>Raised (on a thread-pool thread) after the 15 minute auto-stop has stopped the recording; carries the result.</summary>
@@ -73,8 +93,15 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
     {
         var queue = _queue;
         if (queue is null) return;
-        try { queue.TryAdd(e); }
-        catch { /* completed or disposed while a callback was in flight: drop it */ }
+        try
+        {
+            if (queue.TryAdd(e)) Interlocked.Increment(ref _enqueued);
+            else Interlocked.Increment(ref _dropped); // queue full: counted, and the result says so
+        }
+        catch
+        {
+            // Completed or disposed while a callback was in flight (a stop is under way): not a loss worth reporting.
+        }
     }
 
     /// <summary>Rx Verify's own stop pill: clicks in it and events about it are not recorded.</summary>
@@ -92,7 +119,7 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
         }
 
         _queue = new BlockingCollection<RawEvent>(QueueCapacity);
-        _recorder = new StepRecorder(_source, _pioneerProcessNames, _includeNames, hwnd => _ignoredWindows.ContainsKey(hwnd));
+        _recorder = new StepRecorder(_source, _pioneerProcessNames, _includeNames, hwnd => _ignoredWindows.ContainsKey(hwnd), () => _clock.ElapsedMilliseconds);
         _startedUtc = DateTime.UtcNow;
         _clock.Restart();
 
@@ -106,7 +133,8 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
         catch
         {
             // Whatever was installed before the failure comes out again, and the worker ends.
-            lock (_gate) _stopped = true;
+            lock (_gate) { _stopped = true; _finished = true; }
+            _abort = true;
             try { _hooks.Uninstall(); } catch { /* best effort */ }
             try { _queue.CompleteAdding(); } catch { /* best effort */ }
             _worker.Join(TimeSpan.FromSeconds(2));
@@ -154,19 +182,24 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
         try
         {
             _queue?.CompleteAdding();
-            if (_worker is not null && !_worker.Join(DrainTimeout)) incomplete = true;
+            if (_worker is not null && !_worker.Join(_drainTimeout)) incomplete = true;
         }
         catch
         {
             incomplete = true;
         }
 
+        // If the worker is stuck (a hung app inside a UI Automation read), tell it to take no further events;
+        // the steps it has finished so far are still ours to keep.
+        if (incomplete) _abort = true;
+
         IReadOnlyList<RecordedStep> steps;
         bool capped;
         try
         {
-            // Only safe to finish while the worker is not still running; if it hung, take what it has so far via a fresh read.
-            steps = incomplete ? Array.Empty<RecordedStep>() : _recorder!.Finish();
+            // Finish() flushes the pending typing/other-app line, which is only safe once the worker has ended;
+            // a snapshot is safe at any time.
+            steps = incomplete ? _recorder!.Snapshot() : _recorder!.Finish();
             capped = _recorder!.Capped;
         }
         catch
@@ -176,7 +209,10 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
             incomplete = true;
         }
 
-        return new RecordingResult(steps, _startedUtc, duration, _includeNames, reason, capped, incomplete);
+        var unprocessed = incomplete ? Math.Max(0, Volatile.Read(ref _enqueued) - Volatile.Read(ref _processed)) : 0;
+        lock (_gate) _finished = true;
+        return new RecordingResult(steps, _startedUtc, duration, _includeNames, reason, capped, incomplete,
+            Volatile.Read(ref _dropped), unprocessed);
     }
 
     /// <summary>App exit / abandon: stop and throw the recording away.</summary>
@@ -195,8 +231,10 @@ public sealed class RecordingRunner : IRecorderEventSink, IDisposable
         {
             foreach (var e in queue.GetConsumingEnumerable())
             {
+                if (_abort) break; // the stop gave up waiting: leave the rest unprocessed (they are counted)
                 try { recorder.Process(e); }
                 catch { /* one bad event (a window that vanished mid-read, say) must not end the recording */ }
+                finally { Interlocked.Increment(ref _processed); }
             }
         }
         catch

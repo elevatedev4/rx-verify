@@ -234,7 +234,7 @@ public class StepRecorderTests
     [InlineData("MenuItem", "Reports", true)]
     [InlineData("Button", "Print", true)]
     [InlineData("SplitButton", "Run", true)]
-    [InlineData("TabItem", "Summary", true)]
+    [InlineData("TabItem", "Summary", false)]       // tab captions can carry a patient or order name
     [InlineData("CheckBox", "Include refills", true)]
     [InlineData("RadioButton", "Detailed", true)]
     [InlineData("Hyperlink", "Help", true)]
@@ -252,7 +252,7 @@ public class StepRecorderTests
     [InlineData("Button", "", false)]
     public void LabelRuleDecidesPerElementAndName(string controlType, string name, bool kept)
     {
-        var result = RecorderLabelRule.Keep(true, controlType, Array.Empty<RecAncestor>(), name);
+        var result = RecorderLabelRule.Keep(true, true, controlType, Array.Empty<RecAncestor>(), name);
         Assert.Equal(kept ? name : null, result);
     }
 
@@ -260,8 +260,8 @@ public class StepRecorderTests
     public void LabelRuleKeepsExactly40CharsAndHidesLonger()
     {
         var forty = new string('a', 40);
-        Assert.Equal(forty, RecorderLabelRule.Keep(true, "Button", Array.Empty<RecAncestor>(), forty));
-        Assert.Null(RecorderLabelRule.Keep(true, "Button", Array.Empty<RecAncestor>(), forty + "a"));
+        Assert.Equal(forty, RecorderLabelRule.Keep(true, true, "Button", Array.Empty<RecAncestor>(), forty));
+        Assert.Null(RecorderLabelRule.Keep(true, true, "Button", Array.Empty<RecAncestor>(), forty + "a"));
     }
 
     [Theory]
@@ -274,7 +274,7 @@ public class StepRecorderTests
     public void LabelInsideAGridLikeAncestorIsHidden(string ancestorType)
     {
         var ancestors = new[] { RecFakes.Anc("Pane"), RecFakes.Anc(ancestorType), RecFakes.Anc("Window") };
-        Assert.Null(RecorderLabelRule.Keep(true, "Button", ancestors, "Reports"));
+        Assert.Null(RecorderLabelRule.Keep(true, true, "Button", ancestors, "Reports"));
     }
 
     [Fact]
@@ -283,9 +283,9 @@ public class StepRecorderTests
         var customGrid = new[] { RecFakes.Anc("Custom", id: "rxGrid1") };
         var customGridByClass = new[] { RecFakes.Anc("Custom", cls: "DevExpress.GridControl") };
         var plainCustom = new[] { RecFakes.Anc("Custom", id: "toolbarHost") };
-        Assert.Null(RecorderLabelRule.Keep(true, "Button", customGrid, "Reports"));
-        Assert.Null(RecorderLabelRule.Keep(true, "Button", customGridByClass, "Reports"));
-        Assert.Equal("Reports", RecorderLabelRule.Keep(true, "Button", plainCustom, "Reports"));
+        Assert.Null(RecorderLabelRule.Keep(true, true, "Button", customGrid, "Reports"));
+        Assert.Null(RecorderLabelRule.Keep(true, true, "Button", customGridByClass, "Reports"));
+        Assert.Equal("Reports", RecorderLabelRule.Keep(true, true, "Button", plainCustom, "Reports"));
     }
 
     [Fact]

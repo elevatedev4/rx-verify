@@ -22,7 +22,14 @@ public enum RecWindowChange { Opened, Closed, Foreground }
 /// </summary>
 public abstract record RawEvent(long OffsetMs);
 
-public sealed record RawClick(long OffsetMs, int X, int Y, RecMouseButton Button) : RawEvent(OffsetMs);
+/// <summary>
+/// A mouse press. Besides the point it carries what the hook could read cheaply with plain Win32 at
+/// click time (no UI Automation there): the window under the point (WindowFromPoint), its process id
+/// and class name. If the window is gone, or a different process now sits under the point, by the time
+/// the worker gets to the click, the step says "(target closed)" / "(target changed)" instead of
+/// describing whatever is there now. A class name is a window class, never text.
+/// </summary>
+public sealed record RawClick(long OffsetMs, int X, int Y, RecMouseButton Button, long Hwnd = 0, int Pid = 0, string? WindowClass = null) : RawEvent(OffsetMs);
 
 public sealed record RawKey(long OffsetMs, string Name) : RawEvent(OffsetMs);
 
@@ -74,10 +81,16 @@ public interface IRecorderSource
     /// <summary>The control under a screen point, or null.</summary>
     RecTarget? TargetAt(int x, int y);
 
-    /// <summary>The control with keyboard focus (falls back to the foreground window), or null.</summary>
+    /// <summary>
+    /// The control with keyboard focus (falls back to the foreground window), or null. CHEAP: process, top-level
+    /// window, control type and AutomationId only - no ancestor walk and no name - because it runs per keystroke.
+    /// </summary>
     RecTarget? FocusedTarget();
 
     RecWindowInfo? Window(long hwnd);
+
+    /// <summary>True while the window handle still names a window.</summary>
+    bool WindowExists(long hwnd);
 
     /// <summary>Executable name without path or extension; null when unreadable.</summary>
     string? ProcessName(int pid);
@@ -150,4 +163,6 @@ public sealed record RecordingResult(
     bool LabelsRecorded,
     RecorderStopReason Reason,
     bool CappedAtMaxSteps,
-    bool IncompleteDrain);
+    bool IncompleteDrain,
+    int DroppedEvents = 0,
+    int UnprocessedEvents = 0);

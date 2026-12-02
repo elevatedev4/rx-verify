@@ -66,6 +66,11 @@ public sealed class RecorderController : IDisposable
     private async Task ToggleCoreAsync()
     {
         if (_busy) return;
+
+        // A recording that has stopped (auto-stop at 15 minutes included) but is still being turned into steps,
+        // or is waiting to be previewed, still owns the runner: a second Start now would be released by its preview.
+        if (_runner is not null && !IsRecording) return;
+
         if (IsRecording)
         {
             await StopAndPreviewAsync(RecorderStopReason.Manual);
@@ -85,7 +90,7 @@ public sealed class RecorderController : IDisposable
 
     private void StartRecording(bool includeNames)
     {
-        var source = new WindowsRecorderSource();
+        var source = new WindowsRecorderSource(FieldMap.TargetProcessNames);
         var hooks = new WindowsRecorderHooks();
         var runner = new RecordingRunner(source, hooks, FieldMap.TargetProcessNames, includeNames);
         var pill = new RecordingPillWindow(() => Toggle());

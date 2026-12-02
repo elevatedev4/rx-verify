@@ -34,6 +34,9 @@ public sealed class WindowsRecorderHooks : IRecorderHooks
     private const uint GA_PARENT = 1;
     private const int VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_LWIN = 0x5B, VK_RWIN = 0x5C;
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Pt { public int X; public int Y; }
+
     private delegate IntPtr LowLevelProc(int nCode, IntPtr wParam, IntPtr lParam);
     private delegate void WinEventProc(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint idEventThread, uint dwmsEventTime);
 
@@ -47,6 +50,9 @@ public sealed class WindowsRecorderHooks : IRecorderHooks
     [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr GetDesktopWindow();
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Pt point);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(IntPtr hWnd, char[] name, int maxCount);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
     [DllImport("user32.dll")] private static extern int GetMessage(out Msg msg, IntPtr hWnd, uint min, uint max);
     [DllImport("user32.dll")] private static extern bool PeekMessage(out Msg msg, IntPtr hWnd, uint min, uint max, uint remove);
@@ -165,7 +171,21 @@ public sealed class WindowsRecorderHooks : IRecorderHooks
                 {
                     var x = Marshal.ReadInt32(lParam, 0);
                     var y = Marshal.ReadInt32(lParam, 4);
-                    sink.Post(new RawClick(sink.NowMs, x, y, msg == WM_LBUTTONDOWN ? RecMouseButton.Left : RecMouseButton.Right));
+                    // Cheap Win32 only (no UI Automation here): which window is under the point right now, its process and class.
+                    long hwnd = 0;
+                    var pid = 0;
+                    string? cls = null;
+                    var h = WindowFromPoint(new Pt { X = x, Y = y });
+                    if (h != IntPtr.Zero)
+                    {
+                        hwnd = h.ToInt64();
+                        GetWindowThreadProcessId(h, out var p);
+                        pid = (int)p;
+                        var buffer = new char[128];
+                        var n = GetClassNameW(h, buffer, buffer.Length);
+                        if (n > 0) cls = new string(buffer, 0, n);
+                    }
+                    sink.Post(new RawClick(sink.NowMs, x, y, msg == WM_LBUTTONDOWN ? RecMouseButton.Left : RecMouseButton.Right, hwnd, pid, cls));
                 }
             }
         }

@@ -12,10 +12,13 @@ namespace RxVerifyOverlay.Recorder;
 ///
 /// A name is kept ONLY when ALL of these hold:
 ///   1. "Include menu and button names" is on;
-///   2. the element is a MenuItem, Button, SplitButton, TabItem, CheckBox, RadioButton or Hyperlink;
-///   3. no ancestor is a DataGrid, Table, List, Tree, Edit or Document, or a Custom control that
-///      looks like a grid (its class name or id contains "grid") - grid cells and list rows are where
-///      patient names and Rx numbers live;
+///   1b. the element is in Pioneer's process (FieldMap.TargetProcessNames), and not in a common dialog
+///      (#32770): never another app, never Rx Verify itself - the caller passes <c>pioneerProcess</c>;
+///   2. the element is a MenuItem, Button, SplitButton, CheckBox, RadioButton or Hyperlink (not a TabItem:
+///      tab captions can carry a patient or order name);
+///   3. no ancestor is a DataGrid, Table, List, Tree, Edit or Document, and no ancestor of any type has a
+///      class name or id that looks like a grid/list/tree ("grid", "grd", "dgv", "list", "tree", case
+///      insensitive) - grid cells and list rows are where patient names and Rx numbers live;
 ///   4. the name is 1 to 40 characters, with no control characters, quotes, backslashes (file paths) or "@" (e-mail addresses);
 ///   5. it has no run of 3 or more digits, no comma, and no date-like pattern (digits around a
 ///      "/" - also "-" and "." to be on the safe side).
@@ -27,7 +30,7 @@ public static class RecorderLabelRule
 
     private static readonly HashSet<string> AllowedControlTypes = new(StringComparer.Ordinal)
     {
-        "MenuItem", "Button", "SplitButton", "TabItem", "CheckBox", "RadioButton", "Hyperlink"
+        "MenuItem", "Button", "SplitButton", "CheckBox", "RadioButton", "Hyperlink"
     };
 
     private static readonly HashSet<string> GridAncestorTypes = new(StringComparer.Ordinal)
@@ -35,13 +38,14 @@ public static class RecorderLabelRule
         "DataGrid", "Table", "List", "Tree", "Edit", "Document"
     };
 
-    private static readonly Regex DigitRun = new(@"[0-9]{3,}", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private static readonly Regex DateLike = new(@"[0-9]\s*[/\-.]\s*[0-9]", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex DigitRun = new(@"\d{3,}", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex DateLike = new(@"\d\s*[/\-.]\s*\d", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>The name to keep, or null when it must stay hidden (the caller then records only its length).</summary>
-    public static string? Keep(bool includeNames, string? controlType, IReadOnlyList<RecAncestor> ancestors, string? name)
+    public static string? Keep(bool includeNames, bool pioneerProcess, string? controlType, IReadOnlyList<RecAncestor> ancestors, string? name)
     {
         if (!includeNames) return null;
+        if (!pioneerProcess) return null;
         if (controlType is null || !AllowedControlTypes.Contains(controlType)) return null;
         if (HasGridAncestor(ancestors)) return null;
         if (string.IsNullOrEmpty(name) || name.Length > MaxLabelChars) return null;
@@ -61,12 +65,20 @@ public static class RecorderLabelRule
         {
             if (a.ControlType is null) continue;
             if (GridAncestorTypes.Contains(a.ControlType)) return true;
-            if (a.ControlType == "Custom" && LooksLikeGrid(a)) return true;
+            if (LooksLikeGrid(a)) return true;
         }
         return false;
     }
 
-    private static bool LooksLikeGrid(RecAncestor a) =>
-        (a.ClassName?.Contains("grid", StringComparison.OrdinalIgnoreCase) ?? false) ||
-        (a.AutomationId?.Contains("grid", StringComparison.OrdinalIgnoreCase) ?? false);
+    private static readonly string[] GridWords = { "grid", "grd", "dgv", "list", "tree" };
+
+    private static bool LooksLikeGrid(RecAncestor a)
+    {
+        foreach (var word in GridWords)
+        {
+            if ((a.ClassName?.Contains(word, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                (a.AutomationId?.Contains(word, StringComparison.OrdinalIgnoreCase) ?? false)) return true;
+        }
+        return false;
+    }
 }
