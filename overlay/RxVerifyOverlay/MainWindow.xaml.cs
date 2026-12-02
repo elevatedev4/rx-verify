@@ -32,6 +32,9 @@ public partial class MainWindow : Window, IOverlayVisibilityController
 
     /// <summary>"Diagnose" button + Ctrl+Alt+D hotkey (Diagnose/DiagnoseController.cs): captures Pioneer's window structure with all text stripped, previews it, and sends to HQ only when Send is clicked.</summary>
     private readonly Diagnose.DiagnoseController _diagnose;
+
+    /// <summary>"Record steps" button (Recorder/RecorderController.cs): records the click path of a report run with all text hidden, previews it, sends to HQ only when Send is clicked.</summary>
+    private readonly Recorder.RecorderController _recorder;
     private EngineClient _engineClient;
     private OverlayViewModel _viewModel;
     // Nullable: briefly null between InitializeComponent() (which can raise
@@ -197,6 +200,7 @@ public partial class MainWindow : Window, IOverlayVisibilityController
         _settings = OverlaySettings.Load();
         _diagnose = new Diagnose.DiagnoseController(_settings);
         _diagnose.StartHotkey();
+        _recorder = new Recorder.RecorderController(_settings);
 
         // Fresh workstation: no saved EngineCliPath (or a stale one from a
         // moved/rebuilt repo) used to mean a hard "Engine CLI not found"
@@ -312,6 +316,10 @@ public partial class MainWindow : Window, IOverlayVisibilityController
         _integratedOverlay.DiagnoseRequested += (_, _) => _diagnose.BeginWithCountdown();
         DiagnoseButton.ToolTip = _diagnose.ButtonTooltip;
         _integratedOverlay.SetDiagnoseHint(_diagnose.ButtonTooltip);
+        // Record steps: same pattern. Both buttons follow the recorder ("Record steps" / "Stop recording").
+        _integratedOverlay.RecordStepsRequested += (_, _) => _recorder.Toggle();
+        _recorder.RecordingChanged += (_, _) => UpdateRecordStepsButtons();
+        UpdateRecordStepsButtons();
         // "Report error…" (verdict-tooltips-reports branch): the boxes
         // window's per-field context menu bubbles up through the
         // coordinator to here, the one place that knows how to build a
@@ -455,6 +463,7 @@ public partial class MainWindow : Window, IOverlayVisibilityController
         Closed += (_, _) =>
         {
             _diagnose.Dispose();
+            _recorder.Dispose(); // removes the recording hooks if a recording is still running
             _engineClient.Dispose();
             _titleChangeWatcher.Dispose();
             _integratedOverlay.Shutdown();
@@ -603,6 +612,17 @@ public partial class MainWindow : Window, IOverlayVisibilityController
 
     /// <summary>"Diagnose" button: 5-second countdown, then a structure-only capture of Pioneer's windows (all text replaced by its length), shown in a preview; nothing is sent unless Send to HQ is clicked there. See Diagnose/DiagnoseController.cs.</summary>
     private void OnDiagnoseClick(object sender, RoutedEventArgs e) => _diagnose.BeginWithCountdown();
+
+    /// <summary>"Record steps" / "Stop recording" button. See Recorder/RecorderController.cs.</summary>
+    private void OnRecordStepsClick(object sender, RoutedEventArgs e) => _recorder.Toggle();
+
+    /// <summary>Both Record steps buttons (this window's and the control box's) read the recorder's current text.</summary>
+    private void UpdateRecordStepsButtons()
+    {
+        RecordStepsButton.Content = _recorder.ButtonText;
+        RecordStepsButton.ToolTip = _recorder.ButtonTooltip;
+        _integratedOverlay.SetRecordStepsState(_recorder.ButtonText, _recorder.ButtonTooltip);
+    }
 
     /// <summary>
     /// Branch fix/feedback-from-ribbon: extracted out of OnFeedbackClick

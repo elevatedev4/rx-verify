@@ -25,8 +25,11 @@
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0" Margin="0,0,0,8">
-            <TextBlock TextWrapping="Wrap" FontSize="12"
+            <TextBlock x:Name="IntroText" TextWrapping="Wrap" FontSize="12"
                        Text="This is exactly what will be sent to HQ. Every title, name, value and file path is replaced by its length. Nothing is sent unless you click Send to HQ." />
+            <!-- Only shown by "Record steps" (DiagnosePreviewOptions); Diagnose leaves it collapsed. -->
+            <CheckBox x:Name="OptionCheckBox" FontSize="12" Margin="0,6,0,0" Visibility="Collapsed"
+                      Checked="OnOptionChanged" Unchecked="OnOptionChanged" />
             <TextBlock x:Name="SizeText" FontSize="12" FontWeight="Bold" Margin="0,4,0,0" />
         </StackPanel>
 

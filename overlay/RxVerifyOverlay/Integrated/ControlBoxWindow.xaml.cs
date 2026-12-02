@@ -114,6 +114,16 @@ public sealed partial class ControlBoxWindow : Window
     /// <summary>Raised by the settings popup's Diagnose button (see OnDiagnoseClick).</summary>
     public event EventHandler? DiagnoseRequested;
 
+    /// <summary>Raised by the settings popup's "Record steps" / "Stop recording" button (see OnRecordStepsClick).</summary>
+    public event EventHandler? RecordStepsRequested;
+
+    /// <summary>Record steps: button text and tooltip follow the recorder ("Record steps" / "Stop recording").</summary>
+    public void SetRecordStepsState(string text, string tooltip)
+    {
+        RecordStepsButton.Content = text;
+        RecordStepsButton.ToolTip = tooltip;
+    }
+
     /// <summary>Diagnose: tooltip for the popup's Diagnose button (says when Ctrl+Alt+D is unavailable).</summary>
     public void SetDiagnoseHint(string tooltip) => DiagnoseButton.ToolTip = tooltip;
 
@@ -454,6 +464,9 @@ public sealed partial class ControlBoxWindow : Window
 
     /// <summary>Diagnose: raised by the settings popup's Diagnose button; MainWindow.xaml.cs (via IntegratedOverlayCoordinator's relay) starts the countdown capture. This window stays purely event-driven.</summary>
     private void OnDiagnoseClick(object sender, RoutedEventArgs e) => DiagnoseRequested?.Invoke(this, EventArgs.Empty);
+
+    /// <summary>Record steps: raised by the settings popup's Record steps / Stop recording button; MainWindow.xaml.cs (via IntegratedOverlayCoordinator's relay) toggles the recorder.</summary>
+    private void OnRecordStepsClick(object sender, RoutedEventArgs e) => RecordStepsRequested?.Invoke(this, EventArgs.Empty);
 
     /// <summary>Branch fix/feedback-from-ribbon: see FeedbackRequested's own doc.</summary>
     private void OnFeedbackClick(object sender, RoutedEventArgs e) => FeedbackRequested?.Invoke(this, EventArgs.Empty);
