@@ -475,11 +475,20 @@ public sealed partial class ReportsWindow : Window
         lock (_logLinesLock) _logLines.Add(stamped);
         try
         {
-            Dispatcher.Invoke(() =>
+            void Show()
             {
                 LogTextBox.AppendText($"{stamped}{Environment.NewLine}");
                 LogTextBox.ScrollToEnd();
-            });
+            }
+
+            // 2026-12-02: never WAIT for the window's thread from the report run. The
+            // log box used to be updated with a blocking Dispatcher.Invoke, so whenever
+            // this window's thread was held up (e.g. in a UI Automation call into a
+            // busy Pioneer) the run stopped inside its own log call - 28s between the
+            // export click and the Save As wait in the 2026-12-02 log. Queued in order
+            // instead; the line itself is already in _logLines with its true time.
+            if (Dispatcher.CheckAccess()) Show();
+            else Dispatcher.BeginInvoke((Action)Show);
         }
         catch
         {

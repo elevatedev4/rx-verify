@@ -329,6 +329,16 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
     [DllImport("user32.dll")]
     private static extern bool EnumChildWindows(IntPtr hWndParent, EnumChildProc lpEnumFunc, IntPtr lParam);
 
+    // 2026-12-02 (Save As not recognised): Pioneer's own window list, read per
+    // UI thread, as a second source next to the desktop list (EnumWindows); and
+    // a time-bounded WM_NULL to tell "Pioneer is still busy with the export
+    // click" from "Pioneer is answering and simply shows no dialog".
+    [DllImport("user32.dll")]
+    private static extern bool EnumThreadWindows(uint dwThreadId, EnumWindowsProc lpfn, IntPtr lParam);
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
+    private static extern IntPtr SendMessageTimeoutProbe(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+
     [DllImport("user32.dll")]
     private static extern int GetDlgCtrlID(IntPtr hWnd);
 
@@ -2948,18 +2958,28 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
     {
         try
         {
-            _exportBaselineHandles = EnumerateAllTopLevelWindowsForSaveAs()
-                .Where(c => c.IsVisible && c.Handle != IntPtr.Zero)
-                .Select(c => c.Handle)
-                .ToHashSet();
+            _exportInvokeTask = null;
+            _exportNeverTargets = ExcludedSaveAsHandles();
+            _exportMainHandle = _mainWindow is null ? IntPtr.Zero : SafeNativeHandle(_mainWindow);
+
+            var snapshot = CaptureSaveAsSnapshot();
+            _exportBaselineHandles = snapshot.VisibleTopLevelHandles();
+            _exportBaselinePioneerHandles = snapshot.VisibleHandles();
             L($"{_exportBaselineHandles.Count} top-level windows visible before {moment}.");
+            L($"Pioneer before {moment}: {snapshot.PioneerOwned.Count} owned window(s) missing from the desktop list, {snapshot.PioneerChildren.Count(c => c.IsVisible)} visible child windows.");
             return true;
         }
         catch
         {
-            _exportBaselineHandles = null;
+            ClearExportBaseline();
             return false;
         }
+    }
+
+    private void ClearExportBaseline()
+    {
+        _exportBaselineHandles = null;
+        _exportBaselinePioneerHandles = null;
     }
 
     private bool InvokeExportButton(AutomationElement searchRoot, string primaryName, string toolTipContains, Action<string> log)
@@ -2973,7 +2993,7 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
         finally
         {
             // The baseline is only meaningful for the Save As step that follows a successful click.
-            if (!ok) _exportBaselineHandles = null;
+            if (!ok) ClearExportBaseline();
         }
     }
 
@@ -2998,7 +3018,7 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
         var button = FindDescendantByName(searchRoot, primaryName);
         if (button is not null)
         {
-            if (InvokeWithoutBlocking(button, $"export button '{primaryName}'", L)) return true;
+            if (InvokeWithoutBlocking(button, $"export button '{primaryName}'", L, exportClick: true)) return true;
             attempted = true;
         }
 
@@ -3017,13 +3037,13 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
                 {
                     // Never a second click once one was attempted: the first
                     // invoke may have thrown AFTER the dialog opened.
-                    if (attempted && FindSaveAsDialog(EnumerateAllTopLevelWindowsForSaveAs()).Candidates > 0)
+                    if (attempted && FindSaveAsDialog(CaptureSaveAsSnapshot()).Candidates > 0)
                     {
                         L("Save As dialog is already open after the first export attempt - not clicking another export control.");
                         return true;
                     }
 
-                    if (InvokeWithoutBlocking(candidate, $"export control matching '{toolTipContains}'", L)) return true;
+                    if (InvokeWithoutBlocking(candidate, $"export control matching '{toolTipContains}'", L, exportClick: true)) return true;
                     attempted = true;
                 }
             }
@@ -3961,7 +3981,7 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
     // ------------------------------------------------------------------
 
     /// <summary>A confirmed Save As dialog (SaveAsDialogDetector): the top-level window plus its own file-name Edit (always identified), Save button and Cancel button (Zero when absent) HWNDs found by Win32 child enumeration.</summary>
-    private sealed record SaveAsDialogMatch(IntPtr Handle, SaveAsCandidate Candidate, IntPtr EditHandle, IntPtr SaveButtonHandle, IntPtr CancelButtonHandle);
+    private sealed record SaveAsDialogMatch(IntPtr Handle, SaveAsCandidate Candidate, IntPtr EditHandle, IntPtr SaveButtonHandle, IntPtr CancelButtonHandle, SaveAsRoute Route);
 
     /// <summary>Result of one look at the desktop: the dialog to act on (null = none), how many windows qualified, and why.</summary>
     private sealed record SaveAsFindResult(SaveAsDialogMatch? Match, int Candidates, string Note);
@@ -3977,6 +3997,24 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
 
     /// <summary>Every visible top-level handle just before the export click; a window not in here "appeared after the click".</summary>
     private HashSet<IntPtr>? _exportBaselineHandles;
+
+    /// <summary>The same moment, wider: the top-level handles plus Pioneer's own owned and child windows that were visible. What the Pioneer-owned / Pioneer-child route calls "new" is measured against this.</summary>
+    private HashSet<IntPtr>? _exportBaselinePioneerHandles;
+
+    /// <summary>Pioneer's main window, the preview and Search Drawers as they were just before the export click (read once, while Pioneer still answers): never a Save As target.</summary>
+    private List<IntPtr> _exportNeverTargets = new();
+
+    /// <summary>Pioneer's main window handle at the export click, for the "is Pioneer answering" probe (no UI Automation call while it may be busy).</summary>
+    private IntPtr _exportMainHandle = IntPtr.Zero;
+
+    /// <summary>The export click's UIA invoke when it was still running after ExportInvokeWait (null: it finished, or the export was keyed). Only read for the log.</summary>
+    private Task<bool>? _exportInvokeTask;
+
+    /// <summary>Ceiling on the whole Save As wait, however long Pioneer stays unresponsive after the export click.</summary>
+    private static readonly TimeSpan SaveAsBusyHardCap = TimeSpan.FromSeconds(180);
+
+    private const uint WM_NULL = 0x0000;
+    private const uint PioneerProbeTimeoutMs = 500;
 
     private const uint WM_SETTEXT = 0x000C;
     private const uint WM_GETTEXT = 0x000D;
@@ -4037,11 +4075,19 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
                 return SaveAsOutcome.Failed;
             }
 
+            // The never-targets as they stand NOW, not only as first captured: the POS path
+            // takes its first capture at Alt+O, before its report window exists. Plain fields
+            // only - no UI Automation call here, Pioneer may still be busy with the export click.
+            _exportNeverTargets = SaveAsDialogDetector.RefreshNeverTargets(_exportNeverTargets, _exportMainHandle, _previewWindowHandle, _searchDrawersHandle).ToList();
+
             // ---- step 1: find the dialog (Win32 test, see SaveAsDialogDetector) --
-            L($"step 1/5: waiting up to {SaveAsDialogTimeout.TotalSeconds:0}s for a NEW Save As dialog from any process (class #32770, title one of {string.Join("/", SaveAsDialogDetector.AllowedTitles.Select(t => "'" + t + "'"))}, containing a file-name Edit and a Save button; pre-click snapshot {_exportBaselineHandles.Count} windows; pioneer main pid={_pioneerProcessId})...");
+            L($"step 1/5: waiting up to {SaveAsDialogTimeout.TotalSeconds:0}s (time while Pioneer's window is not responding is not counted, up to {SaveAsBusyHardCap.TotalSeconds:0}s in all) for a NEW Save As dialog - a top-level window from any process, or a window owned by or hosted inside Pioneer (class #32770, title one of {string.Join("/", SaveAsDialogDetector.AllowedTitles.Select(t => "'" + t + "'"))}, containing a file-name Edit and a Save button; pre-click snapshot {_exportBaselineHandles.Count} windows; pioneer main pid={_pioneerProcessId})...");
             SaveAsDialogMatch? dialog;
-            var lastSeen = new List<SaveAsCandidate>();
+            var lastSnapshot = SaveAsWindowSnapshot.OfTopLevel(new List<SaveAsCandidate>());
             var dialogWatch = Stopwatch.StartNew();
+            var waitClock = new SaveAsWaitClock(SaveAsDialogTimeout, SaveAsBusyHardCap);
+            var lastTick = TimeSpan.Zero;
+            var pioneerResponding = true;
             var nextProgress = TimeSpan.FromSeconds(5);
             var lastCandidates = 0;
             var lastNote = string.Empty;
@@ -4050,8 +4096,8 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
             {
                 ct.ThrowIfCancellationRequested();
 
-                lastSeen = EnumerateAllTopLevelWindowsForSaveAs();
-                var found = FindSaveAsDialog(lastSeen);
+                lastSnapshot = CaptureSaveAsSnapshot();
+                var found = FindSaveAsDialog(lastSnapshot);
                 dialog = found.Match;
                 lastCandidates = found.Candidates;
                 lastNote = found.Note;
@@ -4060,12 +4106,20 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
                 // Several windows qualify and Pioneer's cannot be told apart: acting on any of them could write into another app. Give it one more look, then stop.
                 ambiguousPolls = found.Candidates > 1 ? ambiguousPolls + 1 : 0;
                 if (ambiguousPolls >= 2) break;
-                if (dialogWatch.Elapsed >= SaveAsDialogTimeout) break;
 
-                if (dialogWatch.Elapsed >= nextProgress)
+                // The 20s only runs while Pioneer answers: a Pioneer that is still busy with the
+                // export click cannot have shown its dialog yet, so that time is waited through.
+                pioneerResponding = IsPioneerResponding();
+                var now = dialogWatch.Elapsed;
+                waitClock.Add(now - lastTick, pioneerResponding);
+                lastTick = now;
+                if (waitClock.Expired) break;
+
+                if (now >= nextProgress)
                 {
-                    log(SaveAsCandidateLog.FormatWaitingSummary(lastSeen, _exportBaselineHandles, _pioneerProcessId, GetForegroundWindow(), dialogWatch.Elapsed.TotalSeconds));
-                    nextProgress += TimeSpan.FromSeconds(5);
+                    log(SaveAsCandidateLog.FormatWaitingSummary(lastSnapshot.TopLevel, _exportBaselineHandles, _pioneerProcessId, GetForegroundWindow(), now.TotalSeconds));
+                    log(SaveAsCandidateLog.FormatPioneerState(lastSnapshot, _exportBaselinePioneerHandles, waitClock, pioneerResponding, ExportInvokeState()));
+                    nextProgress += TimeSpan.FromSeconds(now < TimeSpan.FromSeconds(30) ? 5 : 15);
                 }
 
                 await Task.Delay(PollInterval, ct).ConfigureAwait(false);
@@ -4079,16 +4133,17 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
                 }
                 else
                 {
-                    L($"FAILED - no new Save As dialog appeared within {SaveAsDialogTimeout.TotalSeconds:0}s. NOTHING was typed or clicked, and no window was closed.");
+                    L($"FAILED - no new Save As dialog appeared ({waitClock.Describe()}). NOTHING was typed or clicked, and no window was closed.");
                 }
 
                 L($"candidates that qualified at the last look: {lastCandidates}.");
-                LogSaveAsWindowTable(lastSeen, log);
+                LogSaveAsWindowTable(lastSnapshot.TopLevel, log);
+                LogPioneerInventory(lastSnapshot, pioneerResponding, log);
                 _unsafeToContinue = true;
                 return SaveAsOutcome.NotRecognised;
             }
 
-            L($"step 2/5: dialog found after {dialogWatch.Elapsed.TotalSeconds:0.0}s: hwnd=0x{dialog.Handle.ToInt64():X} class='{dialog.Candidate.ClassName}' title={SaveAsWindowTable.TitleText(dialog.Candidate.Title)} process='{ProcessNameOf(dialog.Candidate.ProcessId)}' pid={dialog.Candidate.ProcessId} ownerPid={dialog.Candidate.OwnerProcessId} "
+            L($"step 2/5: dialog found after {dialogWatch.Elapsed.TotalSeconds:0.0}s, {SaveAsRouteText.Describe(dialog.Route)}: hwnd=0x{dialog.Handle.ToInt64():X} class='{dialog.Candidate.ClassName}' title={SaveAsWindowTable.TitleText(dialog.Candidate.Title)} process='{ProcessNameOf(dialog.Candidate.ProcessId)}' pid={dialog.Candidate.ProcessId} ownerPid={dialog.Candidate.OwnerProcessId} "
               + $"(pioneer main pid={_pioneerProcessId}); foreground={(GetForegroundWindow() == dialog.Handle ? "yes" : "no")}; candidates={lastCandidates} ({lastNote}); file name box found; Save button found{(dialog.CancelButtonHandle == IntPtr.Zero ? "; no Cancel button" : "; Cancel button found")}.");
 
             // Let the dialog finish painting; EnterNameAndSave then re-validates it before writing anything.
@@ -4107,7 +4162,7 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
         }
         finally
         {
-            _exportBaselineHandles = null;
+            ClearExportBaseline();
         }
     }
 
@@ -4261,23 +4316,148 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
     /// #32770, title in the fixed allowlist, and containing an Edit and a Save
     /// button at any depth. Anything else is never returned.
     /// </summary>
-    private SaveAsFindResult FindSaveAsDialog(IReadOnlyList<SaveAsCandidate> all)
+    private SaveAsFindResult FindSaveAsDialog(SaveAsWindowSnapshot now)
     {
         try
         {
-            var matches = SaveAsDialogDetector.FindAll(all, _exportBaselineHandles, handle => EnumerateChildControls(handle));
-            var selection = SaveAsDialogDetector.Select(matches, all, _pioneerProcessId);
+            // Both routes (SaveAsDialogDetector.Locate): a new top-level window from any process, or a
+            // window owned by / hosted inside Pioneer. Same evidence either way; the route is logged.
+            var selection = SaveAsDialogDetector.Locate(
+                now, _exportBaselineHandles, _exportBaselinePioneerHandles, _exportNeverTargets, _pioneerProcessId, handle => EnumerateChildControls(handle));
             var chosen = selection.Chosen;
             if (chosen is null) return new SaveAsFindResult(null, selection.CandidateCount, selection.Note);
 
             return new SaveAsFindResult(
-                new SaveAsDialogMatch(chosen.Window.Handle, chosen.Window, chosen.FileNameEdit.Handle, chosen.SaveButton.Handle, chosen.CancelButton?.Handle ?? IntPtr.Zero),
+                new SaveAsDialogMatch(chosen.Window.Handle, chosen.Window, chosen.FileNameEdit.Handle, chosen.SaveButton.Handle, chosen.CancelButton?.Handle ?? IntPtr.Zero, chosen.Route),
                 selection.CandidateCount, selection.Note);
         }
         catch
         {
             // Treated as "not found yet" - the caller keeps polling until its own deadline.
             return new SaveAsFindResult(null, 0, "error while looking");
+        }
+    }
+
+    /// <summary>
+    /// One look at the desktop for the Save As step: the desktop window list
+    /// (EnumWindows) plus, for Pioneer's process only, the windows of its UI
+    /// thread(s) that the desktop list did not return (EnumThreadWindows) and the
+    /// descendant windows of every Pioneer window (EnumChildWindows). Win32 only -
+    /// no UI Automation, so a busy Pioneer cannot stall it. Titles are read into
+    /// memory for the pure detector; what may be logged is decided there.
+    /// </summary>
+    private SaveAsWindowSnapshot CaptureSaveAsSnapshot()
+    {
+        var topLevel = EnumerateAllTopLevelWindowsForSaveAs();
+        var owned = new List<SaveAsCandidate>();
+        var children = new List<SaveAsCandidate>();
+        var pioneerPid = _pioneerProcessId;
+        if (pioneerPid == 0) return new SaveAsWindowSnapshot(topLevel, owned, children);
+
+        try
+        {
+            var known = new HashSet<IntPtr>(topLevel.Select(c => c.Handle));
+            var roots = new List<IntPtr>();
+            var threads = new HashSet<uint>();
+            foreach (var c in topLevel)
+            {
+                if (c.ProcessId != pioneerPid || c.Handle == IntPtr.Zero) continue;
+                roots.Add(c.Handle);
+                var threadId = GetWindowThreadProcessId(c.Handle, out _);
+                if (threadId != 0) threads.Add(threadId);
+            }
+
+            foreach (var threadId in threads)
+            {
+                EnumThreadWindows(threadId, (hWnd, _) =>
+                {
+                    try
+                    {
+                        if (!known.Add(hWnd)) return true;
+                        var owner = GetWindow(hWnd, GW_OWNER);
+                        var window = DescribePioneerWindow(hWnd, owner);
+                        if (window.ProcessId != pioneerPid) return true;
+                        owned.Add(window);
+                        roots.Add(hWnd);
+                    }
+                    catch
+                    {
+                        // One unreadable window is skipped.
+                    }
+
+                    return true;
+                }, IntPtr.Zero);
+            }
+
+            foreach (var root in roots)
+            {
+                EnumChildWindows(root, (hWnd, _) =>
+                {
+                    try
+                    {
+                        // A child's "owner" here is the Pioneer window that hosts it.
+                        if (known.Add(hWnd)) children.Add(DescribePioneerWindow(hWnd, root));
+                    }
+                    catch
+                    {
+                        // One unreadable child is skipped.
+                    }
+
+                    return true;
+                }, IntPtr.Zero);
+            }
+        }
+        catch
+        {
+            // Best-effort - the top-level list alone is what the detector had before this route existed.
+        }
+
+        return new SaveAsWindowSnapshot(topLevel, owned, children);
+    }
+
+    private static SaveAsCandidate DescribePioneerWindow(IntPtr hWnd, IntPtr ownerOrHost)
+    {
+        var visible = IsWindowVisible(hWnd);
+        GetWindowThreadProcessId(hWnd, out var pid);
+
+        var className = new StringBuilder(256);
+        GetClassName(hWnd, className, className.Capacity);
+
+        // Fixed buffer, GetWindowText only: for another process's window this reads the
+        // caption the window manager holds and sends no message, so a busy Pioneer cannot stall it.
+        var titleBuilder = new StringBuilder(256);
+        GetWindowText(hWnd, titleBuilder, titleBuilder.Capacity);
+
+        uint ownerPid = 0;
+        if (ownerOrHost != IntPtr.Zero) GetWindowThreadProcessId(ownerOrHost, out ownerPid);
+        return new SaveAsCandidate(titleBuilder.ToString(), className.ToString(), (int)pid, hWnd, ownerOrHost, (int)ownerPid, visible);
+    }
+
+    /// <summary>
+    /// Timeout diagnostics, logged after the window table: Pioneer's own
+    /// top-level, owned and child windows that are dialog-class, Save-titled or
+    /// new since the click (class, owner pid, visible, whether they hold a
+    /// file-name Edit and a Save button), then one summary line. See
+    /// SaveAsPioneerInventory for exactly what text can reach the log.
+    /// </summary>
+    private void LogPioneerInventory(SaveAsWindowSnapshot snapshot, bool pioneerResponding, Action<string> log)
+    {
+        try
+        {
+            var picked = SaveAsPioneerInventory.Pick(snapshot, _exportBaselinePioneerHandles, _pioneerProcessId);
+            var rows = picked
+                .Take(SaveAsPioneerInventory.MaxRows)
+                .Select(p => new SaveAsPioneerRow(p.Window, p.Kind, EnumerateChildControls(p.Window.Handle)))
+                .ToList();
+            var omitted = Math.Max(0, picked.Count - rows.Count);
+            foreach (var line in SaveAsPioneerInventory.Format(rows, omitted, snapshot, _exportBaselinePioneerHandles, _pioneerProcessId, pioneerResponding, ExportInvokeState()))
+            {
+                log(line);
+            }
+        }
+        catch
+        {
+            // Best-effort diagnostics only.
         }
     }
 
@@ -4586,10 +4766,12 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
     /// Export to PDF button!) does not return until that dialog is closed -
     /// run on the thread pool and wait a bounded time. Returns true when it
     /// completed successfully OR is still running after the wait (the modal
-    /// dialog is up, which is exactly what we want); false only when it
-    /// finished and reported failure. Never invoked twice.
+    /// dialog is up, or Pioneer is still busy with the click and has not shown
+    /// it yet); false only when it finished and reported failure. Never
+    /// invoked twice. <paramref name="exportClick"/>: this is the export click
+    /// itself, so a still-running invoke is kept for the Save As wait's log.
     /// </summary>
-    private static bool InvokeWithoutBlocking(AutomationElement element, string label, Action<string> L)
+    private bool InvokeWithoutBlocking(AutomationElement element, string label, Action<string> L, bool exportClick = false)
     {
         var task = Task.Run(() => SelectOrInvoke(element));
 
@@ -4603,8 +4785,41 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
             return false;
         }
 
-        L($"{label}: invoke still running after {ExportInvokeWait.TotalSeconds:0}s (a modal dialog is open - continuing without waiting for it).");
+        // Still running means Pioneer has not returned from the click yet: either its
+        // dialog is up, or it is still busy and has shown nothing so far. The Save As
+        // wait tells the two apart (see SaveAsWaitClock) and logs this task's state.
+        if (exportClick) _exportInvokeTask = task;
+        L($"{label}: invoke still running after {ExportInvokeWait.TotalSeconds:0}s (Pioneer has not returned from the click: its dialog is open, or it is still busy - continuing without waiting for it).");
         return true;
+    }
+
+    /// <summary>For the log only: whether the export click's UIA invoke has returned.</summary>
+    private string ExportInvokeState()
+    {
+        var task = _exportInvokeTask;
+        if (task is null) return "not pending";
+        if (!task.IsCompleted) return "still running";
+        return task.Status == TaskStatus.RanToCompletion ? (task.Result ? "returned ok" : "returned failure") : "faulted";
+    }
+
+    /// <summary>
+    /// True when Pioneer's main window answers a WM_NULL within PioneerProbeTimeoutMs,
+    /// i.e. its UI thread is pumping messages (a modal dialog loop does; a long
+    /// export does not). True as well when there is nothing to probe, so an
+    /// unknown state never lengthens the wait.
+    /// </summary>
+    private bool IsPioneerResponding()
+    {
+        try
+        {
+            var handle = _exportMainHandle;
+            if (handle == IntPtr.Zero || !IsWindow(handle)) return true;
+            return SendMessageTimeoutProbe(handle, WM_NULL, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, PioneerProbeTimeoutMs, out _) != IntPtr.Zero;
+        }
+        catch
+        {
+            return true;
+        }
     }
 
     /// <summary>
