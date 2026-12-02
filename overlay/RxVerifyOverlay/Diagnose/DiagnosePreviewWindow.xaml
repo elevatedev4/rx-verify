@@ -1,0 +1,53 @@
+<Window x:Class="RxVerifyOverlay.Diagnose.DiagnosePreviewWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Diagnose - exactly what will be sent to HQ"
+        Width="900" Height="640"
+        MinWidth="560" MinHeight="360"
+        WindowStartupLocation="CenterScreen"
+        ShowInTaskbar="True"
+        Topmost="True">
+    <!--
+        Diagnose preview: shows the EXACT text that Send posts to HQ (read-only,
+        scrollable) with its line count and size. Nothing is sent or saved
+        unless Send to HQ is clicked; Cancel (or closing this window) discards
+        the capture. The text shown here was already stripped of every title,
+        name, value and path inside the capture code (Diagnose/DiagnoseCapture.cs)
+        - this window only displays it. Normal, activatable window, not owned by
+        MainWindow (MainWindow can be hidden in Integrated mode).
+    -->
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,8">
+            <TextBlock TextWrapping="Wrap" FontSize="12"
+                       Text="This is exactly what will be sent to HQ. Every title, name, value and file path is replaced by its length. Nothing is sent unless you click Send to HQ." />
+            <TextBlock x:Name="SizeText" FontSize="12" FontWeight="Bold" Margin="0,4,0,0" />
+        </StackPanel>
+
+        <TextBox x:Name="PreviewTextBox" Grid.Row="1" IsReadOnly="True" IsReadOnlyCaretVisible="True"
+                 FontFamily="Consolas" FontSize="11" TextWrapping="NoWrap"
+                 VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Auto" />
+
+        <TextBlock x:Name="NotSetUpNoteText" Grid.Row="2" Margin="0,8,0,0" TextWrapping="Wrap" FontSize="11" FontWeight="Bold"
+                   Foreground="#FFB00020" Visibility="Collapsed"
+                   Text="Error reporting isn't set up on this PC - re-run the pinned setup line from HQ. Sending is disabled." />
+
+        <Grid Grid.Row="3" Margin="0,8,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="StatusText" Grid.Column="0" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="12" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button x:Name="CancelButton" Content="Cancel" Padding="14,4" Margin="0,0,8,0" Click="OnCancelClick" IsCancel="True" />
+                <Button x:Name="SendButton" Content="Send to HQ" Padding="14,4" Click="OnSendClick" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

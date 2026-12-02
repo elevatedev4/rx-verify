@@ -376,10 +376,12 @@
                             <ComboBoxItem Content="Mode: Reports" />
                         </ComboBox>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal">
+                    <WrapPanel Orientation="Horizontal">
                         <Button Content="Full view" Margin="0,0,4,0" Click="OnOpenSeparateClick" ToolTip="Open full view" />
-                        <Button Content="Copy (safe)" Click="OnCopyLogsNoHipaaClick" ToolTip="Copy logs (no HIPAA)" />
-                    </StackPanel>
+                        <Button Content="Copy (safe)" Margin="0,0,4,0" Click="OnCopyLogsNoHipaaClick" ToolTip="Copy logs (no HIPAA)" />
+                        <!-- Diagnose: structure-only capture of Pioneer's windows after a 5 second countdown (Ctrl+Alt+D captures immediately); previewed, sent to HQ only on Send. See Diagnose/DiagnoseController.cs. -->
+                        <Button x:Name="DiagnoseButton" Content="Diagnose" Click="OnDiagnoseClick" ToolTip="Capture Pioneer's window structure (no text) after a 5 second countdown; Ctrl+Alt+D captures immediately" />
+                    </WrapPanel>
                     <!--
                         W-T92 round 4 (Will: "Put the current build in the
                         settings dropdown for easy access. I can't see the

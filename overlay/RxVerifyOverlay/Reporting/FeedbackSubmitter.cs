@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using RxVerifyOverlay.Models;
 
@@ -61,7 +62,7 @@ public sealed class FeedbackSubmitter
     /// class doc for why that's fine here, unlike RxReportSubmitter's
     /// queue-then-Failed path.
     /// </summary>
-    public async Task<bool> SubmitAsync(FeedbackPayload payload)
+    public async Task<bool> SubmitAsync(FeedbackPayload payload, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(_settings.RxVerifyReportKey)) return false;
 
@@ -74,7 +75,7 @@ public sealed class FeedbackSubmitter
             };
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _settings.RxVerifyReportKey);
 
-            using var response = await _http.SendAsync(request).ConfigureAwait(false);
+            using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
             return response.IsSuccessStatusCode;
         }
         catch

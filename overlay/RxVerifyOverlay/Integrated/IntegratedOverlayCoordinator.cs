@@ -275,6 +275,18 @@ public sealed class IntegratedOverlayCoordinator
     /// <summary>Branch fix/feedback-from-ribbon: relays ControlBoxWindow.FeedbackRequested — MainWindow.xaml.cs subscribes to open Integrated/FeedbackWindow via its OpenFeedbackWindow helper, same dialog its own Feedback button opens.</summary>
     public event EventHandler? FeedbackRequested;
 
+    /// <summary>Diagnose: relays ControlBoxWindow.DiagnoseRequested — MainWindow.xaml.cs subscribes to start the countdown capture (Diagnose/DiagnoseController.cs).</summary>
+    public event EventHandler? DiagnoseRequested;
+
+    private string? _diagnoseHint;
+
+    /// <summary>Diagnose: tooltip for the control box's Diagnose button; kept so a box created later gets it too.</summary>
+    public void SetDiagnoseHint(string tooltip)
+    {
+        _diagnoseHint = tooltip;
+        _controlBox?.SetDiagnoseHint(tooltip);
+    }
+
     /// <summary>Branch fix/feedback-from-ribbon: relays ControlBoxWindow.UpdateRequested — MainWindow.xaml.cs subscribes to launch the update via its TriggerUpdate helper, same one-click path as its own "Update ready" banner button.</summary>
     public event EventHandler? UpdateRequested;
 
@@ -959,6 +971,7 @@ public sealed class IntegratedOverlayCoordinator
         if (_controlBox is not null) return _controlBox;
 
         _controlBox = new ControlBoxWindow();
+        if (_diagnoseHint is not null) _controlBox.SetDiagnoseHint(_diagnoseHint);
         _controlBox.MethodChangeRequested += (_, method) => MethodToggleRequested?.Invoke(this, method);
         _controlBox.DisplayModeChangeRequested += (_, mode) => SetDisplayMode(mode);
         _controlBox.CopyLogsNoHipaaRequested += (_, button) => CopyLogsNoHipaaRequested?.Invoke(this, button);
@@ -968,6 +981,7 @@ public sealed class IntegratedOverlayCoordinator
         _controlBox.OrderAssistToggleRequested += (_, enabled) => OrderAssistToggleRequested?.Invoke(this, enabled);
         _controlBox.ReportsModeRequested += (_, _) => ReportsModeRequested?.Invoke(this, EventArgs.Empty);
         _controlBox.FeedbackRequested += (_, _) => FeedbackRequested?.Invoke(this, EventArgs.Empty);
+        _controlBox.DiagnoseRequested += (_, _) => DiagnoseRequested?.Invoke(this, EventArgs.Empty);
         _controlBox.UpdateRequested += (_, _) => UpdateRequested?.Invoke(this, EventArgs.Empty);
         _controlBox.HideOverlayToggleRequested += (_, hidden) =>
         {

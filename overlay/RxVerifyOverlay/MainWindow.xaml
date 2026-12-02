@@ -663,7 +663,8 @@
 
                 <TextBlock Text="{Binding StatusMessage}" Foreground="#FFBBBBBB" FontSize="10"
                            TextWrapping="Wrap" Margin="0,0,0,2" />
-                <StackPanel Orientation="Horizontal">
+                <!-- WrapPanel (was a horizontal StackPanel): with the Diagnose button added the row no longer fits the 390px window, so it wraps instead of clipping Auto-watch. -->
+                <WrapPanel Orientation="Horizontal">
                     <Button Content="Refresh" Margin="0,0,6,0" Click="OnRefreshClick" />
                     <!--
                         2026-08-13 (RXVERIFY-TROUBLESHOOT): the plain
@@ -693,6 +694,15 @@
                     <Button Content="Copy logs (no HIPAA)" Margin="0,0,6,0" Click="OnCopyLogsNoHipaaClick" />
                     <Button Content="Dump UIA Tree..." Margin="0,0,6,0" Click="OnDumpTreeClick" />
                     <!--
+                        Diagnose: captures Pioneer's window structure (which windows
+                        are open, what is inside each, which buttons and boxes exist)
+                        after a 5-second countdown, with ALL visible text replaced by
+                        its length. Shows exactly what would be sent, and sends to HQ
+                        only when Send is clicked. Ctrl+Alt+D captures immediately.
+                    -->
+                    <Button x:Name="DiagnoseButton" Content="Diagnose" Margin="0,0,6,0" Click="OnDiagnoseClick"
+                            ToolTip="Capture Pioneer's window structure (no text) after a 5 second countdown; Ctrl+Alt+D captures immediately. Nothing is sent until you click Send." />
+                    <!--
                         W-T11 item 3: DEFAULT ON — checked by construction
                         (IsChecked="True") so watching begins automatically
                         at launch instead of requiring a manual click every
@@ -703,7 +713,7 @@
                     -->
                     <CheckBox x:Name="AutoRefreshCheckBox" Content="Auto-watch" Foreground="#FFCCCCCC" VerticalAlignment="Center"
                               IsChecked="True" Checked="OnAutoRefreshToggled" Unchecked="OnAutoRefreshToggled" />
-                </StackPanel>
+                </WrapPanel>
             </StackPanel>
         </Border>
 
