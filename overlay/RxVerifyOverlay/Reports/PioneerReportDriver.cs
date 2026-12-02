@@ -4075,6 +4075,11 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
                 return SaveAsOutcome.Failed;
             }
 
+            // The never-targets as they stand NOW, not only as first captured: the POS path
+            // takes its first capture at Alt+O, before its report window exists. Plain fields
+            // only - no UI Automation call here, Pioneer may still be busy with the export click.
+            _exportNeverTargets = SaveAsDialogDetector.RefreshNeverTargets(_exportNeverTargets, _exportMainHandle, _previewWindowHandle, _searchDrawersHandle).ToList();
+
             // ---- step 1: find the dialog (Win32 test, see SaveAsDialogDetector) --
             L($"step 1/5: waiting up to {SaveAsDialogTimeout.TotalSeconds:0}s (time while Pioneer's window is not responding is not counted, up to {SaveAsBusyHardCap.TotalSeconds:0}s in all) for a NEW Save As dialog - a top-level window from any process, or a window owned by or hosted inside Pioneer (class #32770, title one of {string.Join("/", SaveAsDialogDetector.AllowedTitles.Select(t => "'" + t + "'"))}, containing a file-name Edit and a Save button; pre-click snapshot {_exportBaselineHandles.Count} windows; pioneer main pid={_pioneerProcessId})...");
             SaveAsDialogMatch? dialog;
