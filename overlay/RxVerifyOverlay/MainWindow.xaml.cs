@@ -310,6 +310,8 @@ public partial class MainWindow : Window, IOverlayVisibilityController
         _integratedOverlay.ReportsModeRequested += (_, _) => OpenOrFocusReportsWindow();
         // Diagnose: the control box's settings-popup button (the only visible surface in Integrated mode) starts the same countdown capture as this window's own Diagnose button.
         _integratedOverlay.DiagnoseRequested += (_, _) => _diagnose.BeginWithCountdown();
+        DiagnoseButton.ToolTip = _diagnose.ButtonTooltip;
+        _integratedOverlay.SetDiagnoseHint(_diagnose.ButtonTooltip);
         // "Report error…" (verdict-tooltips-reports branch): the boxes
         // window's per-field context menu bubbles up through the
         // coordinator to here, the one place that knows how to build a

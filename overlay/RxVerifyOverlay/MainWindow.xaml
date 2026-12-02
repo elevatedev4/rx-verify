@@ -700,7 +700,7 @@
                         its length. Shows exactly what would be sent, and sends to HQ
                         only when Send is clicked. Ctrl+Alt+D captures immediately.
                     -->
-                    <Button Content="Diagnose" Margin="0,0,6,0" Click="OnDiagnoseClick"
+                    <Button x:Name="DiagnoseButton" Content="Diagnose" Margin="0,0,6,0" Click="OnDiagnoseClick"
                             ToolTip="Capture Pioneer's window structure (no text) after a 5 second countdown; Ctrl+Alt+D captures immediately. Nothing is sent until you click Send." />
                     <!--
                         W-T11 item 3: DEFAULT ON — checked by construction

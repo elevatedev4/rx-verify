@@ -36,7 +36,13 @@ public sealed class FeedbackPartSender : IDiagnosePartSender
         try
         {
             var payload = FeedbackBuilder.Build(message, null, _commit, DateTime.UtcNow);
-            return await _submitter.SubmitAsync(payload).ConfigureAwait(false);
+            var ok = await _submitter.SubmitAsync(payload, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested(); // Cancel aborted the in-flight request: stop, do not report a retryable failure
+            return ok;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch
         {

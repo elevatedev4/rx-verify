@@ -114,6 +114,9 @@ public sealed partial class ControlBoxWindow : Window
     /// <summary>Raised by the settings popup's Diagnose button (see OnDiagnoseClick).</summary>
     public event EventHandler? DiagnoseRequested;
 
+    /// <summary>Diagnose: tooltip for the popup's Diagnose button (says when Ctrl+Alt+D is unavailable).</summary>
+    public void SetDiagnoseHint(string tooltip) => DiagnoseButton.ToolTip = tooltip;
+
     /// <summary>Branch fix/feedback-from-ribbon: raised by UpdateDotButton (only visible/clickable while SetUpdateAvailable(true) — see that method) — MainWindow.xaml.cs (via IntegratedOverlayCoordinator's relay) launches the same one-click update as its own "Update ready" banner button (MainWindow.xaml.cs's TriggerUpdate helper).</summary>
     public event EventHandler? UpdateRequested;
 

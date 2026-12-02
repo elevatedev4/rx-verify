@@ -84,13 +84,15 @@ public sealed class DiagnoseController : IDisposable
         if (msg == WM_HOTKEY && wParam.ToInt32() == HotkeyId)
         {
             handled = true;
-            _ = CaptureAndPreviewAsync("hotkey Ctrl+Alt+D");
+            _ = DiagnoseSafe.RunAsync(() => CaptureAndPreviewAsync("hotkey Ctrl+Alt+D"), ReportFailure);
         }
         return IntPtr.Zero;
     }
 
     /// <summary>The Diagnose button: "Capturing in 5...4...3...2...1", then capture.</summary>
-    public async void BeginWithCountdown()
+    public async void BeginWithCountdown() => await DiagnoseSafe.RunAsync(BeginWithCountdownCoreAsync, ReportFailure);
+
+    private async Task BeginWithCountdownCoreAsync()
     {
         if (_busy)
         {
@@ -125,6 +127,17 @@ public sealed class DiagnoseController : IDisposable
         }
         await CaptureAndPreviewAsync($"button after a {CountdownSeconds} second countdown");
     }
+
+    /// <summary>Anything that escaped a Diagnose step: say so with the exception TYPE only (never its message, which could carry window text). Nothing was sent.</summary>
+    private void ReportFailure(string exceptionName)
+    {
+        _busy = false;
+        MessageBox.Show($"Diagnose could not finish ({exceptionName}). Nothing was sent.", "Rx Verify - Diagnose",
+            MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    /// <summary>Tooltip for the Diagnose buttons; says so when Ctrl+Alt+D could not be registered.</summary>
+    public string ButtonTooltip => DiagnoseText.ButtonTooltip(HotkeyRegistered);
 
     private void FocusPreview()
     {
