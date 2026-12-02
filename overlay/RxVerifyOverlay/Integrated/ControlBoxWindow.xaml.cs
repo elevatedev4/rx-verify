@@ -111,6 +111,9 @@ public sealed partial class ControlBoxWindow : Window
     /// <summary>Branch fix/feedback-from-ribbon: raised by FeedbackButton — MainWindow.xaml.cs (via IntegratedOverlayCoordinator's relay of the same name) opens Integrated/FeedbackWindow, the exact same dialog its own Feedback button opens (see MainWindow.xaml.cs's OpenFeedbackWindow helper). This window stays purely event-driven per the class doc — it never constructs FeedbackWindow itself.</summary>
     public event EventHandler? FeedbackRequested;
 
+    /// <summary>Raised by the settings popup's Diagnose button (see OnDiagnoseClick).</summary>
+    public event EventHandler? DiagnoseRequested;
+
     /// <summary>Branch fix/feedback-from-ribbon: raised by UpdateDotButton (only visible/clickable while SetUpdateAvailable(true) — see that method) — MainWindow.xaml.cs (via IntegratedOverlayCoordinator's relay) launches the same one-click update as its own "Update ready" banner button (MainWindow.xaml.cs's TriggerUpdate helper).</summary>
     public event EventHandler? UpdateRequested;
 
@@ -445,6 +448,9 @@ public sealed partial class ControlBoxWindow : Window
 
     /// <summary>Item 1: same Refresh action as the separate window's own Refresh button — MainWindow.xaml.cs handles this identically (SafeRefreshAsync + SafeTickIntegratedOverlay) via _integratedOverlay.RefreshRequested.</summary>
     private void OnRefreshClick(object sender, RoutedEventArgs e) => RefreshRequested?.Invoke(this, EventArgs.Empty);
+
+    /// <summary>Diagnose: raised by the settings popup's Diagnose button; MainWindow.xaml.cs (via IntegratedOverlayCoordinator's relay) starts the countdown capture. This window stays purely event-driven.</summary>
+    private void OnDiagnoseClick(object sender, RoutedEventArgs e) => DiagnoseRequested?.Invoke(this, EventArgs.Empty);
 
     /// <summary>Branch fix/feedback-from-ribbon: see FeedbackRequested's own doc.</summary>
     private void OnFeedbackClick(object sender, RoutedEventArgs e) => FeedbackRequested?.Invoke(this, EventArgs.Empty);

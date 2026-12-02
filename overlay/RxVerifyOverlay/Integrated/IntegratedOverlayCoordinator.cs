@@ -275,6 +275,9 @@ public sealed class IntegratedOverlayCoordinator
     /// <summary>Branch fix/feedback-from-ribbon: relays ControlBoxWindow.FeedbackRequested — MainWindow.xaml.cs subscribes to open Integrated/FeedbackWindow via its OpenFeedbackWindow helper, same dialog its own Feedback button opens.</summary>
     public event EventHandler? FeedbackRequested;
 
+    /// <summary>Diagnose: relays ControlBoxWindow.DiagnoseRequested — MainWindow.xaml.cs subscribes to start the countdown capture (Diagnose/DiagnoseController.cs).</summary>
+    public event EventHandler? DiagnoseRequested;
+
     /// <summary>Branch fix/feedback-from-ribbon: relays ControlBoxWindow.UpdateRequested — MainWindow.xaml.cs subscribes to launch the update via its TriggerUpdate helper, same one-click path as its own "Update ready" banner button.</summary>
     public event EventHandler? UpdateRequested;
 
@@ -968,6 +971,7 @@ public sealed class IntegratedOverlayCoordinator
         _controlBox.OrderAssistToggleRequested += (_, enabled) => OrderAssistToggleRequested?.Invoke(this, enabled);
         _controlBox.ReportsModeRequested += (_, _) => ReportsModeRequested?.Invoke(this, EventArgs.Empty);
         _controlBox.FeedbackRequested += (_, _) => FeedbackRequested?.Invoke(this, EventArgs.Empty);
+        _controlBox.DiagnoseRequested += (_, _) => DiagnoseRequested?.Invoke(this, EventArgs.Empty);
         _controlBox.UpdateRequested += (_, _) => UpdateRequested?.Invoke(this, EventArgs.Empty);
         _controlBox.HideOverlayToggleRequested += (_, hidden) =>
         {

@@ -29,6 +29,9 @@ public partial class MainWindow : Window, IOverlayVisibilityController
     private const int AutoWatchIntervalMs = 250;
 
     private readonly OverlaySettings _settings;
+
+    /// <summary>"Diagnose" button + Ctrl+Alt+D hotkey (Diagnose/DiagnoseController.cs): captures Pioneer's window structure with all text stripped, previews it, and sends to HQ only when Send is clicked.</summary>
+    private readonly Diagnose.DiagnoseController _diagnose;
     private EngineClient _engineClient;
     private OverlayViewModel _viewModel;
     // Nullable: briefly null between InitializeComponent() (which can raise
@@ -192,6 +195,8 @@ public partial class MainWindow : Window, IOverlayVisibilityController
         Top = Math.Min(Math.Max(workArea.Top, top), maxTop);
 
         _settings = OverlaySettings.Load();
+        _diagnose = new Diagnose.DiagnoseController(_settings);
+        _diagnose.StartHotkey();
 
         // Fresh workstation: no saved EngineCliPath (or a stale one from a
         // moved/rebuilt repo) used to mean a hard "Engine CLI not found"
@@ -303,6 +308,8 @@ public partial class MainWindow : Window, IOverlayVisibilityController
         // isn't a sticky mode like Order (see ControlBoxWindow.xaml.cs
         // ReportsModeRequested's doc).
         _integratedOverlay.ReportsModeRequested += (_, _) => OpenOrFocusReportsWindow();
+        // Diagnose: the control box's settings-popup button (the only visible surface in Integrated mode) starts the same countdown capture as this window's own Diagnose button.
+        _integratedOverlay.DiagnoseRequested += (_, _) => _diagnose.BeginWithCountdown();
         // "Report error…" (verdict-tooltips-reports branch): the boxes
         // window's per-field context menu bubbles up through the
         // coordinator to here, the one place that knows how to build a
@@ -445,6 +452,7 @@ public partial class MainWindow : Window, IOverlayVisibilityController
         // must be explicitly unhooked (see its Dispose doc).
         Closed += (_, _) =>
         {
+            _diagnose.Dispose();
             _engineClient.Dispose();
             _titleChangeWatcher.Dispose();
             _integratedOverlay.Shutdown();
@@ -590,6 +598,9 @@ public partial class MainWindow : Window, IOverlayVisibilityController
     /// stacked ReportErrorWindow was.
     /// </summary>
     private void OnFeedbackClick(object sender, RoutedEventArgs e) => OpenFeedbackWindow();
+
+    /// <summary>"Diagnose" button: 5-second countdown, then a structure-only capture of Pioneer's windows (all text replaced by its length), shown in a preview; nothing is sent unless Send to HQ is clicked there. See Diagnose/DiagnoseController.cs.</summary>
+    private void OnDiagnoseClick(object sender, RoutedEventArgs e) => _diagnose.BeginWithCountdown();
 
     /// <summary>
     /// Branch fix/feedback-from-ribbon: extracted out of OnFeedbackClick
