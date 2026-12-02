@@ -416,13 +416,265 @@ public static class SaveAsDialogDetector
                 ? "several candidates and none is Pioneer-related"
                 : "several candidates and more than one is Pioneer-related");
     }
+
+    /// <summary>
+    /// The second route (2026-12-02): a Save As dialog that the desktop window
+    /// list (EnumWindows) does not show as a new top-level window - one that is
+    /// only in Pioneer's own window list (<see cref="SaveAsWindowSnapshot.PioneerOwned"/>)
+    /// or hosted inside a Pioneer window (<see cref="SaveAsWindowSnapshot.PioneerChildren"/>).
+    /// The evidence asked for is exactly the top-level route's: visible, NOT in
+    /// the pre-click snapshot, class #32770, allowlisted title, an identified
+    /// file-name Edit and a Save button. On top of that this route only ever
+    /// accepts a window of Pioneer's own process, never one of
+    /// <paramref name="neverTargets"/> (Pioneer's main window, the report
+    /// preview, Search Drawers) and never a window that contains one of them.
+    /// A handle already in <see cref="SaveAsWindowSnapshot.TopLevel"/> is left to the top-level route.
+    /// </summary>
+    public static IReadOnlyList<SaveAsDetection> FindPioneerHosted(
+        SaveAsWindowSnapshot now, IReadOnlyCollection<IntPtr>? baselineHandles, IReadOnlyCollection<IntPtr>? neverTargets,
+        int pioneerProcessId, Func<IntPtr, IReadOnlyList<SaveAsChild>> childrenOf)
+    {
+        var result = new List<SaveAsDetection>();
+        if (pioneerProcessId == 0) return result;
+
+        var judged = new HashSet<IntPtr>(now.TopLevel.Select(c => c.Handle));
+
+        void Consider(SaveAsCandidate c, SaveAsRoute route)
+        {
+            if (c.ProcessId != pioneerProcessId) return;
+            if (!judged.Add(c.Handle)) return;
+            if (neverTargets is not null && neverTargets.Contains(c.Handle)) return;
+            if (CheckWindow(c, baselineHandles) != SaveAsRejection.None) return;
+
+            var children = childrenOf(c.Handle);
+            if (neverTargets is not null && children.Any(ch => neverTargets.Contains(ch.Handle))) return;
+
+            var edit = FindFileNameEdit(children);
+            var save = FindSaveButton(children);
+            if (edit is null || save is null) return;
+            result.Add(new SaveAsDetection(c, edit.Value, save.Value, FindCancelButton(children), route));
+        }
+
+        foreach (var c in now.PioneerOwned) Consider(c, SaveAsRoute.PioneerOwnedWindow);
+        foreach (var c in now.PioneerChildren) Consider(c, SaveAsRoute.PioneerChildWindow);
+        return result;
+    }
+
+    /// <summary>
+    /// One look at the desktop, both routes: every accepted top-level dialog plus
+    /// every accepted Pioneer-owned / Pioneer-hosted one, then <see cref="Select"/>
+    /// (one match: that one; several: the single Pioneer-related one, else none).
+    /// <paramref name="topLevelBaseline"/> is the pre-click snapshot of top-level
+    /// windows; <paramref name="pioneerBaseline"/> additionally holds Pioneer's own
+    /// owned and child windows that were visible before the click.
+    /// </summary>
+    public static SaveAsSelection Locate(
+        SaveAsWindowSnapshot now, IReadOnlyCollection<IntPtr>? topLevelBaseline, IReadOnlyCollection<IntPtr>? pioneerBaseline,
+        IReadOnlyCollection<IntPtr>? neverTargets, int pioneerProcessId, Func<IntPtr, IReadOnlyList<SaveAsChild>> childrenOf)
+    {
+        var matches = FindAll(now.TopLevel, topLevelBaseline, childrenOf).ToList();
+        var hosted = FindPioneerHosted(now, pioneerBaseline, neverTargets, pioneerProcessId, childrenOf);
+
+        // A dialog page nested inside a dialog that was itself accepted is the same Save As screen, not a second candidate.
+        var accepted = new HashSet<IntPtr>(matches.Select(m => m.Window.Handle));
+        accepted.UnionWith(hosted.Where(m => m.Route == SaveAsRoute.PioneerOwnedWindow).Select(m => m.Window.Handle));
+        matches.AddRange(hosted.Where(m => m.Route != SaveAsRoute.PioneerChildWindow || !accepted.Contains(m.Window.OwnerHandle)));
+
+        return Select(matches, now.TopLevel, pioneerProcessId);
+    }
 }
 
 /// <summary>Outcome of <see cref="SaveAsDialogDetector.Select"/>: the dialog to act on (null = act on none) and how many windows matched.</summary>
 public sealed record SaveAsSelection(SaveAsDetection? Chosen, int CandidateCount, string Note);
 
-/// <summary>An accepted Save As dialog and its own control handles (the file-name Edit is always identified; Cancel may be absent).</summary>
-public sealed record SaveAsDetection(SaveAsCandidate Window, SaveAsChild FileNameEdit, SaveAsChild SaveButton, SaveAsChild? CancelButton);
+/// <summary>An accepted Save As dialog and its own control handles (the file-name Edit is always identified; Cancel may be absent), and the route it was found by.</summary>
+public sealed record SaveAsDetection(
+    SaveAsCandidate Window, SaveAsChild FileNameEdit, SaveAsChild SaveButton, SaveAsChild? CancelButton, SaveAsRoute Route = SaveAsRoute.TopLevel);
+
+/// <summary>How an accepted Save As dialog was reached.</summary>
+public enum SaveAsRoute
+{
+    /// <summary>A new visible top-level window in the desktop window list (EnumWindows) - the only route before 2026-12-02.</summary>
+    TopLevel = 0,
+
+    /// <summary>A window of Pioneer's own UI thread that the desktop window list did not return.</summary>
+    PioneerOwnedWindow = 1,
+
+    /// <summary>Hosted inside one of Pioneer's windows: a descendant window, not a top-level one.</summary>
+    PioneerChildWindow = 2
+}
+
+/// <summary>The words the "dialog found" log line uses for each route.</summary>
+public static class SaveAsRouteText
+{
+    public static string Describe(SaveAsRoute route) => route switch
+    {
+        SaveAsRoute.PioneerOwnedWindow => "found as owned window of Pioneer (in Pioneer's own window list, missing from the desktop window list)",
+        SaveAsRoute.PioneerChildWindow => "found as child window of Pioneer (hosted inside a Pioneer window, not a top-level window)",
+        _ => "found as a new top-level window"
+    };
+}
+
+/// <summary>
+/// Everything one look at the desktop saw: <paramref name="TopLevel"/> is the
+/// desktop window list (EnumWindows, z-order); <paramref name="PioneerOwned"/>
+/// are windows of Pioneer's UI thread(s) that the desktop list did not return;
+/// <paramref name="PioneerChildren"/> are the descendant windows of every
+/// Pioneer window (their OwnerHandle is the window that hosts them).
+/// </summary>
+public sealed record SaveAsWindowSnapshot(
+    IReadOnlyList<SaveAsCandidate> TopLevel, IReadOnlyList<SaveAsCandidate> PioneerOwned, IReadOnlyList<SaveAsCandidate> PioneerChildren)
+{
+    public static SaveAsWindowSnapshot OfTopLevel(IReadOnlyList<SaveAsCandidate> topLevel) =>
+        new(topLevel, Array.Empty<SaveAsCandidate>(), Array.Empty<SaveAsCandidate>());
+
+    /// <summary>The visible top-level handles: the pre-click snapshot the top-level route compares against.</summary>
+    public HashSet<IntPtr> VisibleTopLevelHandles() =>
+        TopLevel.Where(c => c.IsVisible && c.Handle != IntPtr.Zero).Select(c => c.Handle).ToHashSet();
+
+    /// <summary>Every visible handle (top-level, Pioneer-owned, Pioneer child): the pre-click snapshot the Pioneer route compares against.</summary>
+    public HashSet<IntPtr> VisibleHandles() =>
+        TopLevel.Concat(PioneerOwned).Concat(PioneerChildren).Where(c => c.IsVisible && c.Handle != IntPtr.Zero).Select(c => c.Handle).ToHashSet();
+}
+
+/// <summary>
+/// How long the Save As wait may run. Only time during which Pioneer's window
+/// answers (so it could have shown the dialog) counts against the budget; time
+/// while Pioneer is not responding (still busy with the export click) is waited
+/// through, up to a hard cap on the whole wait.
+/// </summary>
+public sealed class SaveAsWaitClock
+{
+    private readonly TimeSpan _budget;
+    private readonly TimeSpan _hardCap;
+
+    public SaveAsWaitClock(TimeSpan budget, TimeSpan hardCap)
+    {
+        _budget = budget;
+        _hardCap = hardCap;
+    }
+
+    /// <summary>Time waited while Pioneer's window answered.</summary>
+    public TimeSpan Responsive { get; private set; }
+
+    /// <summary>Time waited while Pioneer's window did not answer.</summary>
+    public TimeSpan Busy { get; private set; }
+
+    public TimeSpan Total => Responsive + Busy;
+
+    public void Add(TimeSpan elapsed, bool pioneerResponding)
+    {
+        if (elapsed <= TimeSpan.Zero) return;
+        if (pioneerResponding) Responsive += elapsed;
+        else Busy += elapsed;
+    }
+
+    public bool Expired => Responsive >= _budget || Total >= _hardCap;
+
+    public string Describe() =>
+        $"waited {Total.TotalSeconds:0}s: {Responsive.TotalSeconds:0}s with Pioneer responding (limit {_budget.TotalSeconds:0}s) and {Busy.TotalSeconds:0}s with Pioneer not responding (overall limit {_hardCap.TotalSeconds:0}s)";
+}
+
+/// <summary>One row of the Pioneer inventory: a window, what it is to Pioneer, and its descendants (null = not read).</summary>
+public sealed record SaveAsPioneerRow(SaveAsCandidate Window, string Kind, IReadOnlyList<SaveAsChild>? Children);
+
+/// <summary>
+/// Logged after the window table when the dialog was not found: Pioneer's own
+/// top-level, owned and child windows, so the log alone tells whether a Save As
+/// screen existed that the detector could not accept. Same text rules as
+/// <see cref="SaveAsWindowTable"/>: a title is written only when allowlisted,
+/// otherwise its length; no control text at all.
+/// </summary>
+public static class SaveAsPioneerInventory
+{
+    public const string Prefix = "save-as: ";
+    public const int MaxRows = 12;
+
+    public const string KindTopLevel = "top-level";
+    public const string KindOwned = "owned";
+    public const string KindOwnedNotInDesktopList = "owned-not-in-desktop-list";
+    public const string KindChild = "child";
+
+    private static bool IsNew(SaveAsCandidate c, IReadOnlyCollection<IntPtr>? baseline) =>
+        baseline is not null && c.IsVisible && !baseline.Contains(c.Handle);
+
+    private static bool LooksLikeADialog(SaveAsCandidate c) =>
+        SaveAsDialogMatcher.IsDialogClass(c.ClassName) || SaveAsDialogDetector.IsAllowedTitle(c.Title);
+
+    /// <summary>
+    /// The windows worth a row, most telling first: dialog-class or Save-titled
+    /// windows (visible or hidden), then windows new since the click, then
+    /// Pioneer's other visible top-level and owned windows. Hidden helper windows
+    /// and unchanged child controls are only counted (see <see cref="Summary"/>).
+    /// </summary>
+    public static IReadOnlyList<(SaveAsCandidate Window, string Kind)> Pick(SaveAsWindowSnapshot now, IReadOnlyCollection<IntPtr>? baseline, int pioneerProcessId)
+    {
+        var picked = new List<(SaveAsCandidate Window, string Kind, int Rank)>();
+        if (pioneerProcessId == 0) return Array.Empty<(SaveAsCandidate, string)>();
+
+        void Add(SaveAsCandidate c, string kind, bool listWhenUnremarkable)
+        {
+            if (c.Handle == IntPtr.Zero) return;
+            var rank = LooksLikeADialog(c) ? 0 : IsNew(c, baseline) ? 1 : (listWhenUnremarkable && c.IsVisible) ? 2 : -1;
+            if (rank >= 0) picked.Add((c, kind, rank));
+        }
+
+        foreach (var c in now.TopLevel)
+        {
+            if (c.ProcessId == pioneerProcessId) Add(c, c.OwnerHandle == IntPtr.Zero ? KindTopLevel : KindOwned, true);
+            else if (c.OwnerProcessId == pioneerProcessId) Add(c, KindOwned, true);
+        }
+
+        foreach (var c in now.PioneerOwned) Add(c, KindOwnedNotInDesktopList, true);
+        foreach (var c in now.PioneerChildren) Add(c, KindChild, false);
+
+        return picked.OrderBy(p => p.Rank).Select(p => (p.Window, p.Kind)).ToList();
+    }
+
+    public static string FormatRow(SaveAsPioneerRow row, IReadOnlyCollection<IntPtr>? baseline)
+    {
+        var c = row.Window;
+        var snapshot = baseline is null ? "unknown" : (baseline.Contains(c.Handle) ? "yes" : "no");
+        var line = $"{Prefix}  pioneer {row.Kind} hwnd=0x{c.Handle.ToInt64():X} class='{c.ClassName}' ownerPid={c.OwnerProcessId} visible={(c.IsVisible ? "yes" : "no")} "
+                   + $"title={SaveAsWindowTable.TitleText(c.Title)} in_pre_click_snapshot={snapshot}";
+        if (row.Children is null) return line + " controls=not read";
+
+        var editLike = row.Children.Count(ch => (ch.ClassName ?? string.Empty).Contains("EDIT", StringComparison.OrdinalIgnoreCase));
+        var saveText = row.Children.Any(ch => string.Equals((ch.Text ?? string.Empty).Replace("&", string.Empty).Trim(), "Save", StringComparison.OrdinalIgnoreCase));
+        return line
+               + $" file_name_edit={(SaveAsDialogDetector.FindFileNameEdit(row.Children) is null ? "no" : "yes")}"
+               + $" save_button={(SaveAsDialogDetector.FindSaveButton(row.Children) is null ? "no" : "yes")}"
+               + $" edit_like_controls={editLike} any_control_captioned_save={(saveText ? "yes" : "no")}";
+    }
+
+    /// <summary>The closing line: counts for everything, listed or not, plus the two live signals (is Pioneer answering, did the export invoke return).</summary>
+    public static string Summary(SaveAsWindowSnapshot now, IReadOnlyCollection<IntPtr>? baseline, int pioneerProcessId, bool pioneerResponding, string exportInvokeState)
+    {
+        var topLevel = now.TopLevel.Where(c => c.ProcessId == pioneerProcessId || c.OwnerProcessId == pioneerProcessId).ToList();
+        var all = topLevel.Concat(now.PioneerOwned).Concat(now.PioneerChildren).ToList();
+        return $"{Prefix}pioneer summary (pid={pioneerProcessId}): {topLevel.Count} top-level/owned windows ({topLevel.Count(c => c.IsVisible)} visible), "
+               + $"{now.PioneerOwned.Count} owned window(s) missing from the desktop list, {now.PioneerChildren.Count} child windows ({now.PioneerChildren.Count(c => c.IsVisible)} visible); "
+               + $"new since the export click: {all.Count(c => IsNew(c, baseline))}; dialog-class or Save-titled: {all.Count(LooksLikeADialog)}; "
+               + $"main window responding={(pioneerResponding ? "yes" : "no")}; export invoke={exportInvokeState}.";
+    }
+
+    /// <summary>Header, up to <see cref="MaxRows"/> rows, then the summary LAST (the HQ upload keeps the end of the log).</summary>
+    public static IReadOnlyList<string> Format(
+        IReadOnlyList<SaveAsPioneerRow> rows, int omittedRows, SaveAsWindowSnapshot now, IReadOnlyCollection<IntPtr>? baseline,
+        int pioneerProcessId, bool pioneerResponding, string exportInvokeState)
+    {
+        var lines = new List<string>
+        {
+            $"{Prefix}Pioneer's own windows (top-level, owned and child; dialog-class, Save-titled and new ones first; titles hidden unless allowlisted):"
+        };
+        lines.AddRange(rows.Take(MaxRows).Select(r => FormatRow(r, baseline)));
+        var notListed = omittedRows + Math.Max(0, rows.Count - MaxRows);
+        if (notListed > 0) lines.Add($"{Prefix}  ... +{notListed} more Pioneer windows of interest not listed");
+        if (rows.Count == 0) lines.Add($"{Prefix}  (no Pioneer window is dialog-class, Save-titled or new since the click)");
+        lines.Add(Summary(now, baseline, pioneerProcessId, pioneerResponding, exportInvokeState));
+        return lines;
+    }
+}
 
 /// <summary>One row of the "window table" logged when the dialog is not found.</summary>
 public sealed record SaveAsWindowRow(SaveAsCandidate Window, string ProcessName, IReadOnlyList<SaveAsChild>? Children);
@@ -742,5 +994,20 @@ public static class SaveAsCandidateLog
             ? "foreground=unknown"
             : $"foreground class='{fg.ClassName}' pid={fg.ProcessId} ownerPid={fg.OwnerProcessId} pioneer={(SaveAsDialogMatcher.BelongsToPioneer(fg, pioneerProcessId) ? "yes" : "no")}";
         return $"{Prefix}still waiting for the dialog ({elapsedSeconds:0}s): {visible.Count} visible top-level windows, {newOnes.Count} new since the export click ({newPioneer} Pioneer-related); {fgText}.";
+    }
+
+    /// <summary>
+    /// The second periodic line: is Pioneer answering, did the export invoke return, and how many of
+    /// Pioneer's owned / child windows are new since the click. Counts and yes/no only - no titles.
+    /// </summary>
+    public static string FormatPioneerState(
+        SaveAsWindowSnapshot now, IReadOnlyCollection<IntPtr>? pioneerBaseline, SaveAsWaitClock clock, bool pioneerResponding, string exportInvokeState)
+    {
+        int NewAmong(IReadOnlyList<SaveAsCandidate> windows) =>
+            pioneerBaseline is null ? 0 : windows.Count(c => c.IsVisible && c.Handle != IntPtr.Zero && !pioneerBaseline.Contains(c.Handle));
+
+        return $"{Prefix}pioneer state: main window responding={(pioneerResponding ? "yes" : "no")} (not responding for {clock.Busy.TotalSeconds:0}s of the {clock.Total.TotalSeconds:0}s waited); "
+               + $"export invoke={exportInvokeState}; owned windows missing from the desktop list: {now.PioneerOwned.Count} ({NewAmong(now.PioneerOwned)} new); "
+               + $"child windows: {now.PioneerChildren.Count} ({NewAmong(now.PioneerChildren)} new since the export click).";
     }
 }
