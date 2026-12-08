@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Threading;
 using RxVerifyOverlay.Diagnose;
+using RxVerifyOverlay.Recorder;
 using RxVerifyOverlay.Reports;
 
 namespace RxVerifyOverlay.Integrated;
@@ -123,7 +124,11 @@ public sealed class TrayController : IDisposable
             foreach (Window window in app.Windows)
             {
                 if (ReferenceEquals(window, _mainWindow) || !window.IsVisible) continue;
-                if (window is not (ReportsWindow or DiagnosePreviewWindow)) continue;
+                // Non-modal windows only. The modal ReportErrorWindow is left
+                // alone (hiding it would end its ShowDialog and lose the report).
+                // A recording in progress keeps running; only its pill is
+                // hidden and it is restored when PioneerRx returns.
+                if (window is not (ReportsWindow or DiagnosePreviewWindow or FeedbackWindow or RecordingPillWindow)) continue;
                 try
                 {
                     window.Hide();
@@ -138,18 +143,36 @@ public sealed class TrayController : IDisposable
     {
         if (_icon is not null) _icon.Visible = false;
 
+        // PioneerRx is starting (its login window may be in front): restore
+        // WITHOUT activating, so Rx Verify never steals focus from it.
         foreach (var window in _hiddenByTray)
         {
-            try { window.Show(); } catch { /* closed meanwhile */ }
+            try { ShowWithoutActivating(window); } catch { /* closed meanwhile */ }
         }
         _hiddenByTray.Clear();
 
         try
         {
-            if (_isSeparateMode()) ShowMainWindow();
+            if (_isSeparateMode()) ShowWithoutActivating(_mainWindow);
             else _mainWindow.Hide(); // same as the old fallback: Integrated mode has no separate window
         }
         catch { /* best-effort */ }
+    }
+
+    /// <summary>Show() without taking focus (ShowActivated is switched off just for this call). A minimized window is put back to Normal.</summary>
+    private static void ShowWithoutActivating(Window window)
+    {
+        var previous = window.ShowActivated;
+        window.ShowActivated = false;
+        try
+        {
+            window.Show();
+            if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+        }
+        finally
+        {
+            window.ShowActivated = previous;
+        }
     }
 
     /// <summary>Tray left/double-click and "Open Rx Verify": show the main window and bring it forward.</summary>
@@ -165,7 +188,12 @@ public sealed class TrayController : IDisposable
     private void Quit()
     {
         try { _mainWindow.Close(); }
-        catch { Dispose(); }
+        catch
+        {
+            // Quit must always end the process, even if Close() throws.
+            Dispose();
+            Application.Current?.Shutdown();
+        }
     }
 
     private void EnsureIcon()
