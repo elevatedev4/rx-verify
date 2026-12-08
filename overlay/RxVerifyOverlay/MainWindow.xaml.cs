@@ -167,6 +167,43 @@ public partial class MainWindow : Window, IOverlayVisibilityController
     /// </summary>
     public DisplayMode InitialDisplayMode => _settings.DisplayMode;
 
+    /// <summary>
+    /// TRAY (Will, HQ MSG#1839 "When Pioneer is not open, minimize RxVerify
+    /// to the task tray as an icon"): owns the notification-area icon and
+    /// moves this window (and Reports/Diagnose previews) to the tray while
+    /// PioneerRx isn't running. See Integrated/TrayRule.cs and
+    /// Integrated/TrayController.cs.
+    /// </summary>
+    private readonly TrayController _tray;
+
+    /// <summary>
+    /// TRAY: App.xaml.cs calls this once, right after construction and
+    /// BEFORE any Show(), so launching Rx Verify with PioneerRx closed goes
+    /// straight to the tray with no window flash. Returns true when the app
+    /// is now parked in the tray (the caller must then not Show() this window).
+    /// Also starts the periodic probe that handles every later transition.
+    /// </summary>
+    public bool EvaluateStartupTray()
+    {
+        var inTray = _tray.ProbeNow();
+        _tray.Start();
+        return inTray;
+    }
+
+    /// <summary>
+    /// TRAY (criterion 4): while PioneerRx is still closed, minimizing this
+    /// window sends it back to the tray instead of the taskbar.
+    /// </summary>
+    protected override void OnStateChanged(EventArgs e)
+    {
+        base.OnStateChanged(e);
+        if (WindowState == WindowState.Minimized && _tray is not null && _tray.InTray)
+        {
+            Hide();
+            WindowState = WindowState.Normal;
+        }
+    }
+
     public MainWindow()
     {
         InitializeComponent();
@@ -271,6 +308,10 @@ public partial class MainWindow : Window, IOverlayVisibilityController
         // already use, and shows/hides THIS window as DisplayMode
         // switches (see OnDisplayModeChanged / SetDisplayMode below).
         _integratedOverlay = new IntegratedOverlayCoordinator(_viewModel, _settings);
+        _tray = new TrayController(
+            this,
+            isSeparateMode: () => _settings.DisplayMode == DisplayMode.Separate,
+            probe: IntegratedOverlayCoordinator.ProbePioneerPresence);
         _integratedOverlay.MethodToggleRequested += async (_, method) => await ApplyMethodChangeAsync(method);
         _integratedOverlay.ShowSeparateWindowRequested += (_, _) => { Show(); Activate(); };
         _integratedOverlay.HideSeparateWindowRequested += (_, _) => Hide();
@@ -462,6 +503,7 @@ public partial class MainWindow : Window, IOverlayVisibilityController
         // must be explicitly unhooked (see its Dispose doc).
         Closed += (_, _) =>
         {
+            _tray.Dispose(); // pulls the tray icon on X / Quit (App.OnExit is the second line of defence)
             _diagnose.Dispose();
             _recorder.Dispose(); // removes the recording hooks if a recording is still running
             _engineClient.Dispose();

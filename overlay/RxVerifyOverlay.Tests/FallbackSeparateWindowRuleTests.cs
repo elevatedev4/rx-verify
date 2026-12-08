@@ -43,23 +43,36 @@ public class FallbackSeparateWindowRuleTests
     }
 
     [Fact]
-    public void IntegratedModeWithPioneerNotAttachedShowsFallbackOnlyOnTheEdge()
+    public void IntegratedModeWithPioneerNotAttachedNoLongerShowsTheWindowTheTrayOwnsThat()
     {
+        // TRAY CHANGE (Will, HQ MSG#1839): with PioneerRx closed the app
+        // goes to the system tray (TrayRule/TrayController) instead of
+        // popping the "Waiting for PioneerRx" window, so this rule must
+        // never raise Show or Hide for the absent case, on any tick.
         var firstTick = FallbackSeparateWindowRule.Decide(
             isIntegratedMode: true, isPioneerAttached: false, wasFallbackShown: false);
 
-        Assert.True(firstTick.NewFallbackShown);
-        Assert.True(firstTick.RaiseShow);
+        Assert.False(firstTick.NewFallbackShown);
+        Assert.False(firstTick.RaiseShow);
         Assert.False(firstTick.RaiseHide);
 
-        // Next tick, still not attached — already shown, must not raise
-        // Show again (would fight a pharmacist who manually re-hid it).
         var secondTick = FallbackSeparateWindowRule.Decide(
-            isIntegratedMode: true, isPioneerAttached: false, wasFallbackShown: true);
+            isIntegratedMode: true, isPioneerAttached: false, wasFallbackShown: false);
 
-        Assert.True(secondTick.NewFallbackShown);
         Assert.False(secondTick.RaiseShow);
         Assert.False(secondTick.RaiseHide);
+    }
+
+    [Fact]
+    public void IntegratedModeWithPioneerNotAttachedNeverHidesAWindowTheUserOpenedFromTheTray()
+    {
+        // Even if the flag were somehow still set, the absent case must
+        // not raise Hide (the user opened this window from the tray icon).
+        var decision = FallbackSeparateWindowRule.Decide(
+            isIntegratedMode: true, isPioneerAttached: false, wasFallbackShown: true);
+
+        Assert.False(decision.RaiseHide);
+        Assert.False(decision.RaiseShow);
     }
 
     [Fact]
@@ -131,15 +144,15 @@ public class FallbackSeparateWindowRuleTests
     }
 
     [Fact]
-    public void PioneerGenuinelyAbsentShowsTheFallback()
+    public void PioneerGenuinelyAbsentDoesNotShowTheWindowAnymoreTheTrayIconIsTheWayBack()
     {
-        // PioneerRx isn't running anywhere on the system at all — the
-        // ORIGINAL round-1 escape hatch this rule exists for must still
-        // fire so the app is never left completely invisible.
+        // PioneerRx isn't running anywhere on the system at all — this
+        // used to reveal the separate window so the app was never
+        // invisible; the tray icon (TrayController) is that way back now.
         var decision = FallbackSeparateWindowRule.Decide(
             isIntegratedMode: true, isPioneerAttached: false /* pioneerExists */, wasFallbackShown: false);
 
-        Assert.True(decision.RaiseShow);
-        Assert.True(decision.NewFallbackShown);
+        Assert.False(decision.RaiseShow);
+        Assert.False(decision.NewFallbackShown);
     }
 }

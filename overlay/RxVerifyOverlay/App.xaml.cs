@@ -1,4 +1,5 @@
 using System.Windows;
+using RxVerifyOverlay.Integrated;
 using RxVerifyOverlay.Models;
 using RxVerifyOverlay.Reports;
 using RxVerifyOverlay.Update;
@@ -8,6 +9,13 @@ namespace RxVerifyOverlay;
 
 public partial class App : Application
 {
+    /// <summary>TRAY: remove the notification-area icon on every orderly exit (X, tray Quit, auto-update shutdown all end in Application.Shutdown).</summary>
+    protected override void OnExit(ExitEventArgs e)
+    {
+        TrayController.DisposeInstance();
+        base.OnExit(e);
+    }
+
     /// <summary>
     /// INTEGRATED DISPLAY MODE: replaces App.xaml's old
     /// StartupUri="MainWindow.xaml" (which unconditionally Shows the
@@ -23,6 +31,15 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
+        // TRAY: the notification-area icon must never outlive the process
+        // (a ghost icon sits there until the mouse passes over it). OnExit
+        // below covers every orderly path (X, Quit, UpdateLauncher's
+        // Application.Shutdown); these two cover a crash. Neither handler
+        // marks anything handled, so crash behaviour is unchanged.
+        DispatcherUnhandledException += (_, _) => TrayController.DisposeInstance();
+        AppDomain.CurrentDomain.UnhandledException += (_, _) => TrayController.DisposeInstance();
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => TrayController.DisposeInstance();
+
         // W-T92 round 3 (GOAL brief step 1): log the build's own git sha +
         // build time on every single startup, first line, so a support
         // conversation with Will can start with "what does Startup:
@@ -34,7 +51,14 @@ public partial class App : Application
         var mainWindow = new MainWindow();
         MainWindow = mainWindow;
 
-        if (mainWindow.InitialDisplayMode == DisplayMode.Separate)
+        // TRAY (Will, HQ MSG#1839): probe PioneerRx BEFORE any Show(), so
+        // starting Rx Verify with PioneerRx closed goes straight to the
+        // system tray (no window flashes up) in either display mode.
+        // StartupCompleted() below runs the first refresh a never-shown
+        // window would otherwise miss.
+        var startedInTray = mainWindow.EvaluateStartupTray();
+
+        if (!startedInTray && mainWindow.InitialDisplayMode == DisplayMode.Separate)
         {
             mainWindow.Show();
         }

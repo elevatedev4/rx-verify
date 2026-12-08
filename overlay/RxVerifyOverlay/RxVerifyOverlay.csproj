@@ -28,6 +28,22 @@
     <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <UseWPF>true</UseWPF>
+    <!--
+      TRAY: System.Windows.Forms.NotifyIcon for the notification-area icon
+      shown while PioneerRx is closed (Integrated/TrayController.cs). No
+      extra NuGet package: it ships in the Windows Desktop shared framework.
+      Turning this on also adds System.Windows.Forms and System.Drawing to
+      the implicit global usings, which would make Application,
+      MessageBox, Color, Point, etc. ambiguous with the WPF types across
+      the whole project, so those two implicit usings are removed below
+      (files that need System.Drawing already have their own explicit
+      using; TrayController fully qualifies every WinForms type).
+    -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <!-- WFAC010 (new with UseWindowsForms) asks to drop the per-monitor DPI
+         settings from app.manifest. Do NOT: the manifest is what keeps the
+         click-through boxes pixel-exact (see its header comment). -->
+    <NoWarn>$(NoWarn);WFAC010</NoWarn>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!--
@@ -104,6 +120,16 @@
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <StartupObject>RxVerifyOverlay.Program</StartupObject>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- TRAY: the notification-area icon, loaded by TrayController via its pack URI. -->
+    <Resource Include="Assets\rxverify-tray.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- FlaUI wraps UIA2/UIA3 COM interop with a much friendlier, more
