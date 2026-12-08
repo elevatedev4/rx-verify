@@ -972,6 +972,33 @@ public sealed class IntegratedOverlayCoordinator
         return false;
     }
 
+    /// <summary>
+    /// TRAY: "does PioneerRx exist anywhere on the system right now" for
+    /// TrayController, in EITHER display mode (TickCore only runs this
+    /// question in Integrated mode). Same signal as TickCore's own
+    /// PioneerPresence.Exists call, cheapest check first: the foreground
+    /// window's process, then the process-name lookup, then the login
+    /// window (which means PioneerRx exists, see TickCore). An attached
+    /// Pre-Check/Edit/New-Rx window always belongs to a PioneerRx process,
+    /// so the process lookup already covers it. Never throws.
+    /// </summary>
+    public static bool ProbePioneerPresence()
+    {
+        try
+        {
+            var foreground = IsForegroundWindowOwnedByPioneerRx();
+            var processExists = !foreground && DoesPioneerRxProcessExist();
+            if (PioneerPresence.Exists(false, foreground, processExists)) return true;
+            return LoginWindowMonitor.IsLoginWindowVisible();
+        }
+        catch
+        {
+            // On any failure assume PioneerRx is there: a probe hiccup must
+            // never push the app into the tray (the quiet, safe side).
+            return true;
+        }
+    }
+
     /// <summary>Applies a FallbackSeparateWindowRule.Decide() result: updates the flag, then raises at most one of Show/HideSeparateWindowRequested per the decision.</summary>
     private void ApplyFallbackDecision(FallbackWindowDecision decision)
     {

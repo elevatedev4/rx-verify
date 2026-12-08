@@ -31,6 +31,11 @@ public readonly record struct FallbackWindowDecision(bool NewFallbackShown, bool
 /// IntegratedOverlayCoordinator.SetDisplayMode's own
 /// Show/HideSeparateWindowRequested call — this rule only ever governs
 /// the FALLBACK path (Integrated mode, PioneerRx not attached at all).
+///
+/// TRAY CHANGE: the "not attached" fallback no longer shows the separate
+/// window — see TrayRule/TrayController, which park the app in the system
+/// tray instead. The leaving-Integrated-mode guard above is unchanged and
+/// the Hide-on-reattach branch is kept for any state still flagged shown.
 /// </summary>
 public static class FallbackSeparateWindowRule
 {
@@ -46,11 +51,14 @@ public static class FallbackSeparateWindowRule
 
         if (!isPioneerAttached)
         {
-            // Show the fallback, but only raise Show on the actual edge
-            // (not already shown) — a pharmacist who manually re-hides
-            // this window mid-detached-state must not be fought by the
-            // next tick re-showing it.
-            return new FallbackWindowDecision(NewFallbackShown: true, RaiseShow: !wasFallbackShown, RaiseHide: false);
+            // TRAY CHANGE (Will, HQ MSG#1839 "When Pioneer is not open,
+            // minimize RxVerify to the task tray as an icon"): this used
+            // to reveal the separate window ("Waiting for PioneerRx") so
+            // the app was never invisible. The tray icon (TrayController,
+            // decided by TrayRule) is now that way back, so this rule no
+            // longer raises Show here. It still never raises Hide either:
+            // a window the pharmacist opened from the tray icon must stay.
+            return new FallbackWindowDecision(NewFallbackShown: false, RaiseShow: false, RaiseHide: false);
         }
 
         // PioneerRx is back — hide the fallback only if THIS mechanism

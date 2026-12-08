@@ -85,6 +85,10 @@ public static class UpdateLauncher
         psi.ArgumentList.Add(BuildBootstrapCommand(reportKey));
 
         Process.Start(psi);
+        // TRAY: pull the notification-area icon now, before the rebuild
+        // script can Stop-Process this exe (OnExit would also do it, but a
+        // killed process never gets there: that would leave a ghost icon).
+        RxVerifyOverlay.Integrated.TrayController.DisposeInstance();
         Application.Current.Shutdown();
     }
 }
