@@ -74,7 +74,8 @@ public sealed class OverlaySettings
     /// settings.json without this key loads as) keeps today's look: every
     /// verdict is a left-edge bar. True draws a red rectangle OUTLINE around
     /// the entered field for every wrong/check-it verdict (red and yellow)
-    /// instead of the red left bar; green bars are unchanged. Changed from
+    /// in addition to the red left bar (which stays, so the left side looks
+    /// heavier); green bars are unchanged. Changed from
     /// the "Red box on wrong fields" checkbox (control box popup and
     /// MainWindow) via IntegratedOverlayCoordinator.SetRedBoxOutline, which
     /// saves immediately. See Integrated/VerdictRenderPlan.cs.
