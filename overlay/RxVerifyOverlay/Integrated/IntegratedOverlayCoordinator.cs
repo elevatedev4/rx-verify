@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Controls;
+using RxVerifyOverlay.Diagnostics;
 using RxVerifyOverlay.Models;
 using RxVerifyOverlay.Ocr;
 using RxVerifyOverlay.Uia;
@@ -528,7 +529,13 @@ public sealed class IntegratedOverlayCoordinator
         // required for the boxes layer, which needs real field rects to
         // draw over (see FieldReader.ReadEnteredFieldRects). Unchanged
         // from before this round.
-        using var window = PioneerRxWindow.TryAttach();
+        //
+        // Efficiency (Will, MSG#1850): reuse the attach the same poll tick's
+        // WatchAsync (GetScreenSignature) did a few ms ago instead of a
+        // second attach — see AttachMemoPolicy. A tick that did real work
+        // in between (a refresh awaiting OCR) is older than the limit and
+        // attaches fresh, as before.
+        using var window = PioneerRxWindow.TryAttach(AttachMemoPolicy.MaxReuseAgeMs);
         var isRxScreenAttached = window is not null;
 
         // BROAD foreground check (round 2, item 1): is PioneerRx the app
@@ -749,9 +756,15 @@ public sealed class IntegratedOverlayCoordinator
         var currentRxIdentity = isRxScreenAttached ? window!.RxNumber : null;
         var isRxIdentityStale = RxIdentityGate.IsStale(currentRxIdentity, _viewModel.CurrentVerdictsRxIdentity);
 
+        // Same idea for the SCREEN NAME (Will, MSG#1850): "Pre-Check Rx"
+        // becoming "Edit Rx" on the SAME Rx number leaves the Rx identity
+        // unchanged, but the boxes must still clear — see ScreenIdentity.
+        var currentScreenName = isRxScreenAttached ? window!.ScreenName : null;
+        var isScreenStale = ScreenIdentity.IsStale(currentScreenName, _viewModel.CurrentVerdictsScreenName);
+
         var showBoxes = IntegratedVisibilityGate.ShouldShowBoxes(
             isRxScreenAttached, isRxScreenForeground, isRxScreenMaximized, hasVerifiableContent,
-            hasResolvableFieldRects, _boxesHiddenByToggle, commonTabState) && !isRxIdentityStale;
+            hasResolvableFieldRects, _boxesHiddenByToggle, commonTabState) && !isRxIdentityStale && !isScreenStale;
 
         if (showBoxes)
         {
@@ -791,7 +804,13 @@ public sealed class IntegratedOverlayCoordinator
             using var window = PioneerRxWindow.TryAttach();
             var currentRxIdentity = window?.RxNumber;
 
-            if (RxIdentityGate.IsStale(currentRxIdentity, _viewModel.CurrentVerdictsRxIdentity))
+            // Screen name too (Will, MSG#1850): a same-Rx screen change
+            // ("Pre-Check Rx" -> "Edit Rx") must clear the boxes as well.
+            // A missing window leaves screen name null, which only counts
+            // as stale against a known verdict screen — never hides when
+            // there are no verdicts at all.
+            if (RxIdentityGate.IsStale(currentRxIdentity, _viewModel.CurrentVerdictsRxIdentity)
+                || ScreenIdentity.IsStale(window?.ScreenName, _viewModel.CurrentVerdictsScreenName))
             {
                 HideBoxesIfShown();
             }
@@ -799,6 +818,47 @@ public sealed class IntegratedOverlayCoordinator
         catch (Exception)
         {
             // Best-effort only — see method doc.
+        }
+    }
+
+    /// <summary>
+    /// IMMEDIATE hide, called straight from the WinEvent hooks
+    /// (TitleChangeWatcher's onImmediate: the tracked Rx window being
+    /// destroyed or hidden, PioneerRx or another app taking the
+    /// foreground) — Will, MSG#1850: boxes must clear the moment the Rx
+    /// window closes, hides, or another window/screen takes over, not up to
+    /// ~250ms later at the next poll tick. Runs the same staleness checks
+    /// the poll tick does, but ONLY ever hides (never shows, never
+    /// refreshes); TickCore remains the safety net and brings boxes back.
+    /// Cheap: nothing at all when no boxes are showing, otherwise one
+    /// fresh attach plus native foreground/title comparisons.
+    /// <paramref name="eventAgeMs"/> is how long ago the OS raised the
+    /// event (hook delivery delay), so the logged change-&gt;hidden number
+    /// starts at the real change rather than at this callback.
+    /// </summary>
+    public void HideBoxesNow(DetectionSource source, long eventAgeMs)
+    {
+        if (_settings.DisplayMode != DisplayMode.Integrated) return;
+        if (!_boxesShown) return; // nothing to hide — and nothing to measure
+
+        try
+        {
+            var nowMs = CheckSpeedTracker.NowMs();
+            using var window = PioneerRxWindow.TryAttach();
+
+            var shouldHide = window is null
+                || GetForegroundWindow() != window.NativeWindowHandle
+                || RxIdentityGate.IsStale(window.RxNumber, _viewModel.CurrentVerdictsRxIdentity)
+                || ScreenIdentity.IsStale(window.ScreenName, _viewModel.CurrentVerdictsScreenName);
+
+            if (!shouldHide) return;
+
+            _viewModel.CheckSpeed.MarkScreenChange(source, nowMs - Math.Max(0, eventAgeMs));
+            HideBoxesIfShown();
+        }
+        catch (Exception)
+        {
+            // Best-effort only — the 250ms poll tick is the safety net.
         }
     }
 
@@ -1225,6 +1285,21 @@ public sealed class IntegratedOverlayCoordinator
             .ToList();
 
         boxesWindow.SetBoxes(boxes, bounds.Location, scale, scale, reportingEnabled, _settings.RedBoxOutline);
+
+        // Speed measurement (numbers only): the first time boxes are drawn
+        // after a detected new Rx/screen — see CheckSpeedTracker.
+        try
+        {
+            var nowMs = CheckSpeedTracker.NowMs();
+            _lastBoxesVerifiedMs = nowMs;
+            _viewModel.CheckSpeed.CancelScreenChange(); // boxes are valid again: drop any stale hide mark
+            if (boxes.Count > 0
+                && _viewModel.CheckSpeed.TryCompleteBoxesDrawn(_viewModel.CurrentVerdictsRxIdentity, nowMs, out var source, out var elapsedMs))
+            {
+                OcrLogger.LogTiming(CheckSpeedTracker.FormatBoxesDrawn(source, elapsedMs));
+            }
+        }
+        catch { /* measurement must never affect drawing */ }
     }
 
     private static double DpiScaleFor(IntPtr windowHandle)
@@ -1261,7 +1336,33 @@ public sealed class IntegratedOverlayCoordinator
         // stale-hotspot / stuck-non-transparent failure mode this closes.
         _boxesWindow?.HideAndResetHover();
         _boxesShown = false;
+
+        // Speed measurement (numbers only): screen change -> boxes hidden.
+        // A hook-driven hide marked its own start (HideBoxesNow); any other
+        // hide (the poll tick) starts at the last moment the boxes were
+        // verified still valid, which bounds the real latency from above.
+        // Never throws into the hide path.
+        try
+        {
+            var nowMs = CheckSpeedTracker.NowMs();
+            var tracker = _viewModel.CheckSpeed;
+            if (_lastBoxesVerifiedMs is { } verifiedMs) tracker.MarkScreenChange(DetectionSource.Poll, verifiedMs);
+            if (tracker.TryCompleteHidden(nowMs, out var source, out var elapsedMs))
+            {
+                OcrLogger.LogTiming(CheckSpeedTracker.FormatBoxesHidden(source, elapsedMs));
+            }
+        }
+        catch { /* measurement must never affect hiding */ }
+
+        _lastBoxesVerifiedMs = null;
     }
+
+    /// <summary>
+    /// When UpdateBoxes last drew/verified the boxes against the current
+    /// screen (CheckSpeedTracker.NowMs timeline), or null while no boxes are
+    /// showing. See HideBoxesIfShown.
+    /// </summary>
+    private long? _lastBoxesVerifiedMs;
 
     /// <summary>
     /// Called from MainWindow's Closed handler — releases both integrated

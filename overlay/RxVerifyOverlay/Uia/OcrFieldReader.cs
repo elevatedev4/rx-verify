@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using System.Linq;
 using System.Threading.Tasks;
 using RxVerifyOverlay.Models;
@@ -33,6 +35,9 @@ public sealed class OcrFieldReader
 {
     private readonly IOcrEngine _ocrEngine;
 
+    /// <summary>Where text lived in the last complete full read — drives the small-area first pass. See Ocr/FastPassPolicy.cs OcrExtentMemory.</summary>
+    public OcrExtentMemory ExtentMemory { get; } = new();
+
     public OcrFieldReader(IOcrEngine? ocrEngine = null)
     {
         _ocrEngine = ocrEngine ?? new WindowsMediaOcrEngine();
@@ -63,7 +68,7 @@ public sealed class OcrFieldReader
     /// call. Null is accepted (no-op, capture proceeds unguarded) so this
     /// class stays usable/testable without a live WPF window.
     /// </summary>
-    public async Task<OcrCaptureResult> ReadSourceFromOcrAsync(PioneerRxWindow window, OverlaySettings settings, IOverlayVisibilityController? overlayVisibilityController = null)
+    public async Task<OcrCaptureResult> ReadSourceFromOcrAsync(PioneerRxWindow window, OverlaySettings settings, IOverlayVisibilityController? overlayVisibilityController = null, bool allowFastCrop = false)
     {
         var totalStopwatch = Stopwatch.StartNew();
         try
@@ -80,32 +85,80 @@ public sealed class OcrFieldReader
                 };
             }
 
+            // The FULL region is always captured (one cheap GDI blit); the
+            // fast pass only decides how much of that bitmap goes to the
+            // (expensive) OCR.
             var (bitmapResult, hideWaitMs, blitMs) = await CaptureRegionGuardedAsync(region, overlayVisibilityController);
             using var bitmap = bitmapResult;
             var captureMs = regionResolveMs + hideWaitMs + blitMs;
 
-            var ocrStopwatch = Stopwatch.StartNew();
-            var ocrText = await _ocrEngine.RecognizeAsync(bitmap);
-            var ocrMs = ocrStopwatch.ElapsedMilliseconds;
+            // FAST FIRST PASS (Will, MSG#1850 — "read a small area"), made
+            // provable after review: a remembered text extent (see
+            // OcrExtentMemory) only proposes a smaller top-left area. It is
+            // used ONLY for the side(s) whose trimmed margin is verified
+            // flat-coloured in the pixels just captured (BlankMarginCheck) —
+            // a margin with no glyphs cannot hold text the full read would
+            // have seen, even text the previous Rx did not have (DAW /
+            // Substitutions, phone, address, "Available" date...). Any side
+            // that is not provably blank is simply not trimmed; if nothing
+            // can be trimmed the full bitmap is read, exactly as today.
+            // Same origin and same 2x upscale, so each word is recognized as
+            // in a full read. The caller (OverlayViewModel
+            // .RefreshFromOcrAsync) still applies FastPassPolicy afterwards.
+            CropGeometry? appliedCrop = null;
+            Bitmap? croppedBitmap = null;
+            if (allowFastCrop && ExtentMemory.TryGetCrop(region.Width, region.Height, out var candidate))
+            {
+                appliedCrop = TryRefineCrop(bitmap, candidate);
+                if (appliedCrop is { } refined)
+                {
+                    croppedBitmap = bitmap.Clone(new Rectangle(0, 0, refined.CropWidth, refined.CropHeight), bitmap.PixelFormat);
+                }
+                else
+                {
+                    OcrLogger.LogTiming("Timing: fast-pass skipped reason=margin-not-blank");
+                }
+            }
+
+            string ocrTextValue;
+            IReadOnlyList<OcrWord> ocrWords;
+            double ocrScaleFactor;
+            long ocrMs;
+            try
+            {
+                var ocrStopwatch = Stopwatch.StartNew();
+                var ocrText = await _ocrEngine.RecognizeAsync(croppedBitmap ?? bitmap);
+                ocrMs = ocrStopwatch.ElapsedMilliseconds;
+                ocrTextValue = ocrText.Text;
+                ocrWords = ocrText.Words;
+                ocrScaleFactor = ocrText.OcrScaleFactor;
+            }
+            finally
+            {
+                croppedBitmap?.Dispose();
+            }
 
             var totalMs = totalStopwatch.ElapsedMilliseconds;
 
             // Structured word dump (branch brief item 7), alongside the
             // flat-text diagnostic log v0 already had — see OcrLogger.LogRead.
-            OcrLogger.LogRead(captureMs, ocrMs, totalMs, ocrText.Text, ocrText.Words);
+            OcrLogger.LogRead(captureMs, ocrMs, totalMs, ocrTextValue, ocrWords);
 
             return new OcrCaptureResult
             {
-                Words = ocrText.Words,
-                RawText = ocrText.Text,
+                Words = ocrWords,
+                RawText = ocrTextValue,
                 CaptureMs = captureMs,
                 CaptureRegionResolveMs = regionResolveMs,
                 CaptureHideWaitMs = hideWaitMs,
                 CaptureBlitMs = blitMs,
                 OcrMs = ocrMs,
                 TotalMs = totalMs,
-                CharCount = ocrText.Text.Length,
-                OcrScaleFactor = ocrText.OcrScaleFactor
+                CharCount = ocrTextValue.Length,
+                OcrScaleFactor = ocrScaleFactor,
+                RegionWidth = region.Width,
+                RegionHeight = region.Height,
+                Crop = appliedCrop
             };
         }
         catch (Exception ex)
@@ -115,6 +168,38 @@ public sealed class OcrFieldReader
             {
                 Error = $"OCR capture/read failed: {ex.Message}"
             };
+        }
+    }
+
+    /// <summary>
+    /// Reads the captured pixels once and asks BlankMarginCheck which of
+    /// the candidate's trimmed margins are provably blank. Null (read the
+    /// whole bitmap) when none are, or when the pixels cannot be read —
+    /// never throws.
+    /// </summary>
+    private static CropGeometry? TryRefineCrop(Bitmap bitmap, CropGeometry candidate)
+    {
+        try
+        {
+            var rect = new Rectangle(0, 0, bitmap.Width, bitmap.Height);
+            var data = bitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                var stride = Math.Abs(data.Stride);
+                var bytes = new byte[stride * data.Height];
+                Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+                return data.Stride > 0
+                    ? BlankMarginCheck.Refine(bytes, stride, bitmap.Width, bitmap.Height, candidate)
+                    : null; // bottom-up DIB: not what CopyFromScreen produces; just read everything
+            }
+            finally
+            {
+                bitmap.UnlockBits(data);
+            }
+        }
+        catch
+        {
+            return null;
         }
     }
 
