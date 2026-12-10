@@ -38,12 +38,26 @@ public class VerdictRenderPlanTests
     }
 
     [Fact]
-    public void OptionOnTurnsRedAndYellowIntoOutlinesAndDropsTheirBars()
+    public void OptionOnGivesRedAndYellowBothAnOutlineAndTheirUnchangedBar()
     {
-        var plan = VerdictRenderPlan.Build(Rects, IsGreen, redBoxOutline: true);
+        var off = VerdictRenderPlan.Build(Rects, IsGreen, redBoxOutline: false);
+        var on = VerdictRenderPlan.Build(Rects, IsGreen, redBoxOutline: true);
 
+        Assert.Equal(new[] { R1, R2, Y1 }, on.RedOutlines);
+        Assert.NotEmpty(on.RedBars);
+        // same bars (position, width, merge) as with the option off
+        Assert.Equal(off.RedBars, on.RedBars);
+        Assert.Equal(VerdictBarGeometry.DeriveMergedBarRects(new[] { R1, R2, Y1 }), on.RedBars);
+    }
+
+    [Fact]
+    public void OptionOnGreenGetsBarOnlyAndNoOutline()
+    {
+        var plan = VerdictRenderPlan.Build(new[] { G1 }, new[] { true }, redBoxOutline: true);
+
+        Assert.Single(plan.GreenBars);
         Assert.Empty(plan.RedBars);
-        Assert.Equal(new[] { R1, R2, Y1 }, plan.RedOutlines);
+        Assert.Empty(plan.RedOutlines);
     }
 
     [Fact]
@@ -64,6 +78,9 @@ public class VerdictRenderPlanTests
         Assert.Equal(3, plan.RedOutlines.Count);
         Assert.Contains(R1, plan.RedOutlines);
         Assert.Contains(R2, plan.RedOutlines);
+        // ...while the bars keep today's merge (stacked R1/R2 are one bar)
+        Assert.Equal(VerdictBarGeometry.DeriveMergedBarRects(new[] { R1, R2, Y1 }).Count, plan.RedBars.Count);
+        Assert.True(plan.RedBars.Count < plan.RedOutlines.Count);
     }
 
     [Fact]
@@ -143,6 +160,7 @@ public class VerdictRenderPlanTests
     {
         var allGreen = VerdictRenderPlan.Build(new[] { G1 }, new[] { true }, redBoxOutline: true);
         Assert.Empty(allGreen.RedOutlines);
+        Assert.Empty(allGreen.RedBars);
         Assert.Single(allGreen.GreenBars);
 
         var empty = VerdictRenderPlan.Build(new List<DipRect>(), new List<bool>(), redBoxOutline: true);

@@ -340,7 +340,7 @@ public sealed partial class IntegratedBoxesWindow : Window
     /// </summary>
     /// <param name="boxes">One entry per field with a resolved on-screen rect this tick — see IntegratedOverlayCoordinator.UpdateBoxes. <c>Field</c> carries the per-field metadata the hover popup and "Report error…" affordance need (Integrated/VerdictFieldInfo.cs); it is intentionally attached PER FIELD, not per merged bar (see the class doc's HOVER/RIGHT-CLICK section) — a single merged bar can visually span several stacked fields, and the popup must describe whichever ONE field the cursor is actually over.</param>
     /// <param name="reportingEnabled">OverlaySettings.RxVerifyReportKey is non-empty — see that property's doc. 2026-08-18: no longer gates whether a right-click turns into a ReportErrorRequested at all (it always does); threaded through to ReportErrorRequestInfo.ReportingEnabled instead, so the dialog can disable Submit and show a "not set up" note rather than the click doing nothing.</param>
-    /// <param name="redBoxOutline">OverlaySettings.RedBoxOutline — true draws every non-green verdict as a red rectangle outline instead of a left bar (see VerdictRenderPlan). False (default) is the unchanged bar rendering.</param>
+    /// <param name="redBoxOutline">OverlaySettings.RedBoxOutline — true draws every non-green verdict as a red rectangle outline IN ADDITION to its red left bar (see VerdictRenderPlan). False (default) is the unchanged bar rendering.</param>
     public void SetBoxes(IReadOnlyList<(System.Drawing.Rectangle PhysicalRect, bool IsGreen, VerdictFieldInfo Field)> boxes, System.Drawing.Point windowOriginPhysical, double dpiScaleX, double dpiScaleY, bool reportingEnabled, bool redBoxOutline = false)
     {
         BoxCanvas.Children.Clear();

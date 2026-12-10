@@ -19,9 +19,12 @@ namespace RxVerifyOverlay.Integrated;
 /// hotspot is VerdictBarGeometry.DeriveBarRect of its own rect.
 ///
 /// OPTION ON: green is untouched (same bars, same merge). Every non-green
-/// rect (red AND yellow — BoxColorMapper collapses yellow to red) becomes
-/// its OWN outline (never merged with a neighbour, so stacked red fields
-/// each keep a complete box) and gets NO left bar.
+/// rect (red AND yellow — BoxColorMapper collapses yellow to red) gets its
+/// OWN outline (never merged with a neighbour, so stacked red fields each
+/// keep a complete box) AND KEEPS the same red left-edge bar it has with
+/// the option off (same merge, position, width), so the box's left side
+/// looks heavier (owner follow-up 2026-12-10: "maintain the red sidebar
+/// where it is so it looks heavier").
 ///
 /// HOTSPOTS WITH THE OPTION ON: the hover/right-click hotspot for an
 /// outlined field is the existing bar-sized strip OUTSIDE the left edge
@@ -67,10 +70,11 @@ public sealed record VerdictRenderPlan(
         }
 
         var greenBars = VerdictBarGeometry.DeriveMergedBarRects(greenRects);
+        var redBars = VerdictBarGeometry.DeriveMergedBarRects(redRects);
 
         if (!redBoxOutline)
         {
-            return new VerdictRenderPlan(greenBars, VerdictBarGeometry.DeriveMergedBarRects(redRects), Array.Empty<DipRect>(), hotspots);
+            return new VerdictRenderPlan(greenBars, redBars, Array.Empty<DipRect>(), hotspots);
         }
 
         var outlines = new List<DipRect>(redRects.Count);
@@ -79,7 +83,7 @@ public sealed record VerdictRenderPlan(
             outlines.Add(ClampOutlineRect(rect));
         }
 
-        return new VerdictRenderPlan(greenBars, Array.Empty<DipRect>(), outlines, hotspots);
+        return new VerdictRenderPlan(greenBars, redBars, outlines, hotspots);
     }
 
     /// <summary>
