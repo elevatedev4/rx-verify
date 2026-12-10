@@ -424,7 +424,11 @@ public partial class MainWindow : Window, IOverlayVisibilityController
             // (tracks PioneerRx moving/maximizing/losing foreground
             // independently of whether a full verify actually re-ran this
             // tick). A cheap no-op whenever DisplayMode is Separate.
-            SafeTickIntegratedOverlay();
+            //
+            // skipIfJustRan: when the refresh above finished it already
+            // ticked the overlay through VerdictsRendered a moment ago —
+            // don't redo the same tick back to back (efficiency).
+            SafeTickIntegratedOverlay(skipIfJustRan: true);
         };
 
         // W-T11 item 3: Auto-watch now starts CHECKED by default (see
@@ -456,12 +460,24 @@ public partial class MainWindow : Window, IOverlayVisibilityController
         // previous Rx's stale boxes must never linger over a NEW
         // prescription's fields for however long the resulting refresh
         // takes).
-        _titleChangeWatcher = new TitleChangeWatcher(() =>
-        {
-            _integratedOverlay.HideBoxesIfRxIdentityChanged();
-            _ = SafeWatchAsync();
-        });
+        //
+        // Will, MSG#1850: the second callback clears the boxes IMMEDIATELY
+        // (no 50ms debounce) when the tracked Rx window is destroyed/
+        // hidden/retitled or another window takes the foreground — see
+        // IntegratedOverlayCoordinator.HideBoxesNow. It only ever hides;
+        // the debounced callback above still runs the full change check.
+        _titleChangeWatcher = new TitleChangeWatcher(
+            () =>
+            {
+                _integratedOverlay.HideBoxesIfRxIdentityChanged();
+                _ = SafeWatchAsync(DetectionSource.Hook);
+            },
+            (_, eventAgeMs) => _integratedOverlay.HideBoxesNow(DetectionSource.Hook, eventAgeMs));
         _titleChangeWatcher.TryStart();
+
+        // Draw the integrated boxes the moment a refresh produces rows,
+        // instead of waiting up to AutoWatchIntervalMs for the next tick.
+        _viewModel.VerdictsRendered += OnVerdictsRendered;
 
         // CAPTURE-EXCLUSION (latency fix, branch brief item 4): applied
         // as soon as the window's native HWND exists (SourceInitialized,
@@ -606,6 +622,19 @@ public partial class MainWindow : Window, IOverlayVisibilityController
         }
     }
 
+    /// <summary>When the integrated overlay tick last ran (CheckSpeedTracker.NowMs timeline) — see SafeTickIntegratedOverlay's skipIfJustRan.</summary>
+    private long _lastIntegratedTickMs = long.MinValue / 2;
+
+    /// <summary>A timer-driven tick is skipped if a tick already ran this recently (the one a finished refresh triggers via VerdictsRendered).</summary>
+    private const long IntegratedTickDedupeMs = 30;
+
+    /// <summary>
+    /// A refresh just rendered its rows — run the integrated overlay tick
+    /// now so the boxes appear immediately (same tick path and gates as the
+    /// timer; Will, MSG#1850). A no-op in Separate mode, like every tick.
+    /// </summary>
+    private void OnVerdictsRendered() => SafeTickIntegratedOverlay();
+
     /// <summary>
     /// REVIEW FIX: wraps _integratedOverlay.Tick() the same way
     /// SafeRefreshAsync/SafeWatchAsync wrap their own OverlayViewModel
@@ -617,8 +646,12 @@ public partial class MainWindow : Window, IOverlayVisibilityController
     /// Separate mode down with it, since it's the same process) instead
     /// of a recoverable hiccup.
     /// </summary>
-    private void SafeTickIntegratedOverlay()
+    private void SafeTickIntegratedOverlay(bool skipIfJustRan = false)
     {
+        var nowMs = CheckSpeedTracker.NowMs();
+        if (skipIfJustRan && nowMs - _lastIntegratedTickMs < IntegratedTickDedupeMs) return;
+        _lastIntegratedTickMs = nowMs;
+
         ApplyAutoOrderMode();
 
         try
@@ -799,11 +832,11 @@ public partial class MainWindow : Window, IOverlayVisibilityController
     }
 
     /// <summary>Timer-driven counterpart to SafeRefreshAsync, calling the cheap WatchAsync instead of always forcing a full RefreshAsync — see the auto-watch timer setup in the constructor.</summary>
-    private async Task SafeWatchAsync()
+    private async Task SafeWatchAsync(DetectionSource source = DetectionSource.Poll)
     {
         try
         {
-            await _viewModel.WatchAsync();
+            await _viewModel.WatchAsync(source);
         }
         catch (Exception ex)
         {
@@ -1253,7 +1286,9 @@ public partial class MainWindow : Window, IOverlayVisibilityController
         // are saved.
         var previousEngineClient = _engineClient;
         _engineClient = new EngineClient(_settings.EngineCliPath, _settings.NodeExecutable);
+        _viewModel.VerdictsRendered -= OnVerdictsRendered;
         _viewModel = new OverlayViewModel(_engineClient, _settings, overlayVisibilityController: this);
+        _viewModel.VerdictsRendered += OnVerdictsRendered;
         DataContext = _viewModel;
         previousEngineClient.Dispose();
 

@@ -60,6 +60,14 @@ public sealed class PioneerRxWindow : IDisposable
     public RxScreenMode ScreenMode { get; }
 
     /// <summary>
+    /// The screen name from the window title ("Pre-Check Rx" in
+    /// "Pre-Check Rx - 123 - ..."), read from the same title text as
+    /// RxNumber. Lets callers notice a same-Rx screen change that
+    /// RxNumber alone cannot see — see ScreenIdentity.
+    /// </summary>
+    public string? ScreenName { get; }
+
+    /// <summary>
     /// True when this instance came from TryAttach's FAST PATH (branch
     /// brief item 2d, latency fix) — the previously-resolved window was
     /// reused as-is (see AttachCacheDecision) instead of paying for a
@@ -87,6 +95,7 @@ public sealed class PioneerRxWindow : IDisposable
         var title = SafeName(windowElement);
         RxNumber = ExtractRxNumber(title);
         ScreenMode = RxScreenModeClassifier.Classify(title);
+        ScreenName = ScreenIdentity.ExtractScreenName(title);
         WasAttachCacheHit = wasAttachCacheHit;
     }
 
@@ -107,6 +116,33 @@ public sealed class PioneerRxWindow : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    /// <summary>
+    /// Process id of the last PioneerRx Rx window the attach cache pointed
+    /// at (0 until one was found). Kept after the window goes away so a
+    /// WinEvent for a PioneerRx window can still be recognized by process
+    /// (TitleChangeWatcher / WinEventFilter) — a destroyed window's own
+    /// process can no longer be looked up.
+    /// </summary>
+    public static uint LastPioneerProcessId { get; private set; }
+
+    /// <summary>The process id owning <paramref name="hwnd"/>, or 0 if it cannot be resolved.</summary>
+    public static uint ProcessIdOf(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return 0;
+        try
+        {
+            GetWindowThreadProcessId(hwnd, out var pid);
+            return pid;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -140,6 +176,23 @@ public sealed class PioneerRxWindow : IDisposable
     private static AutomationElement? _cachedWindowElement;
 
     private static UIA3Automation GetOrCreateSharedAutomation() => _sharedAutomation ??= new UIA3Automation();
+
+    /// <summary>
+    /// The Rx window handle the attach cache currently points at (zero if
+    /// none) — read by TitleChangeWatcher's event filter to recognize
+    /// events about the window the overlay is tracking, even after the OS
+    /// has destroyed it and its process can no longer be looked up.
+    /// </summary>
+    public static IntPtr TrackedWindowHandle => _cachedHandle;
+
+    // ATTACH MEMO (see AttachMemoPolicy): the last TryAttach result and
+    // when it finished, so the second attach of one auto-watch tick can
+    // reuse the first. Sharing the instance is safe — Dispose() never
+    // disposes anything shared (see Dispose's doc), and the instance is a
+    // read-only snapshot taken a few milliseconds earlier.
+    private static bool _memoValid;
+    private static PioneerRxWindow? _memoWindow;
+    private static long _memoMs;
 
     /// <summary>
     /// Attempts to find a top-level window whose title starts with one
@@ -190,7 +243,36 @@ public sealed class PioneerRxWindow : IDisposable
     /// With a single candidate, none of this runs — same fast path as
     /// before.
     /// </summary>
-    public static PioneerRxWindow? TryAttach()
+    /// <param name="maxReuseAgeMs">
+    /// 0 (default) always attaches fresh — every refresh/hook path. A
+    /// positive value lets the second attach of one auto-watch tick reuse
+    /// the first attach's result when it is at most this many ms old (see
+    /// AttachMemoPolicy). Never use for anything that awaited in between.
+    /// </param>
+    public static PioneerRxWindow? TryAttach(long maxReuseAgeMs = 0)
+    {
+        if (AttachMemoPolicy.CanReuse(_memoValid, _memoMs, Diagnostics.CheckSpeedTracker.NowMs(), maxReuseAgeMs))
+        {
+            return _memoWindow;
+        }
+
+        try
+        {
+            var attached = TryAttachCore();
+            _memoWindow = attached;
+            _memoValid = true;
+            _memoMs = Diagnostics.CheckSpeedTracker.NowMs();
+            return attached;
+        }
+        catch
+        {
+            _memoWindow = null;
+            _memoValid = false;
+            throw;
+        }
+    }
+
+    private static PioneerRxWindow? TryAttachCore()
     {
         var automation = GetOrCreateSharedAutomation();
 
@@ -250,6 +332,8 @@ public sealed class PioneerRxWindow : IDisposable
 
             _cachedHandle = SafeNativeHandle(best);
             _cachedWindowElement = best;
+            var pid = ProcessIdOf(_cachedHandle);
+            if (pid != 0) LastPioneerProcessId = pid;
 
             return new PioneerRxWindow(best, application: null, wasAttachCacheHit: false);
         }
@@ -384,7 +468,7 @@ public sealed class PioneerRxWindow : IDisposable
     /// when a full refresh is warranted WITHOUT doing a full refresh's
     /// work every tick.
     /// </summary>
-    public readonly record struct ScreenSignature(bool Present, string? RxNumber)
+    public readonly record struct ScreenSignature(bool Present, string? RxNumber, string? ScreenName = null)
     {
         public static readonly ScreenSignature NotPresent = new(false, null);
     }
@@ -417,7 +501,7 @@ public sealed class PioneerRxWindow : IDisposable
         try { name = window.WindowElement.Name ?? ""; }
         catch { name = ""; }
 
-        return new ScreenSignature(true, ExtractRxNumber(name));
+        return new ScreenSignature(true, ExtractRxNumber(name), ScreenIdentity.ExtractScreenName(name));
     }
 
     /// <summary>

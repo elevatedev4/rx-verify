@@ -440,6 +440,42 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
     public string? CurrentVerdictsRxIdentity { get; private set; }
 
     /// <summary>
+    /// The screen name ("Pre-Check Rx" / "Edit Rx", see ScreenIdentity)
+    /// the displayed verdicts were computed on — the same-Rx half of the
+    /// identity RxIdentityGate cannot see (Will, MSG#1850: boxes must clear
+    /// when the title's screen name changes even if the Rx number is the
+    /// same). Moves at the same moment as CurrentVerdictsRxIdentity (see
+    /// PopulateRows) and resets with it (ClearCategories).
+    /// </summary>
+    public string? CurrentVerdictsScreenName { get; private set; }
+
+    /// <summary>Attach-time screen name for the refresh in flight — the screen-name twin of _pendingRxIdentity.</summary>
+    private string? _pendingScreenName;
+
+    /// <summary>
+    /// Raised on the UI thread right after a refresh's rows were rendered
+    /// (Phase 1 populate, and again when the background drug lookup fills
+    /// in the drug row). MainWindow subscribes to run the integrated boxes
+    /// tick at once instead of waiting up to 250ms for the next poll tick
+    /// (Will, MSG#1850). A hint only: the subscriber runs the exact same
+    /// tick path the timer does.
+    /// </summary>
+    public event Action? VerdictsRendered;
+
+    private void RaiseVerdictsRendered()
+    {
+        try { VerdictsRendered?.Invoke(); }
+        catch { /* a subscriber failure must never break a refresh */ }
+    }
+
+    /// <summary>
+    /// Speed measurements shared with MainWindow/IntegratedOverlayCoordinator
+    /// (detect-&gt;boxes drawn, change-&gt;boxes hidden). Numbers and fixed
+    /// keywords only — see CheckSpeedTracker.
+    /// </summary>
+    public CheckSpeedTracker CheckSpeed { get; } = new();
+
+    /// <summary>
     /// The Rx identity captured at the TOP of RefreshAsync (right after a
     /// successful attach), copied into CurrentVerdictsRxIdentity by
     /// PopulateRows — kept as a separate field (not written directly to
@@ -583,7 +619,17 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
     ///     it resolves, only the drug row (and its category's rollup +
     ///     the overall summary) is updated in place.
     /// </summary>
-    public async Task RefreshAsync()
+    public Task RefreshAsync() => RefreshCoreAsync(allowFastPass: false, retryAttempt: 0);
+
+    /// <summary>
+    /// The refresh itself. <paramref name="allowFastPass"/> is true only
+    /// for the automatic new-Rx/new-screen refresh from WatchAsync (see
+    /// FastPassPolicy) — a manual Refresh click always does the full read,
+    /// the authoritative one. <paramref name="retryAttempt"/> counts the
+    /// automatic thin-read retries already used in this chain (0 for a
+    /// fresh refresh) — see ThinReadRetryPolicy.
+    /// </summary>
+    private async Task RefreshCoreAsync(bool allowFastPass, int retryAttempt)
     {
         var generation = ++_refreshGeneration;
 
@@ -620,6 +666,7 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
         // renders this refresh's rows — see _pendingRxIdentity's doc for
         // why those two moments are deliberately kept separate.
         _pendingRxIdentity = window.RxNumber;
+        _pendingScreenName = window.ScreenName;
 
         FieldReader reader;
         PrescriptionRecord entered;
@@ -664,13 +711,19 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
         }
         else
         {
-            await RefreshFromOcrAsync(window, entered, generation, timing);
+            await RefreshFromOcrAsync(window, entered, generation, timing, allowFastPass, retryAttempt);
         }
     }
 
     /// <summary>OCR source path — screen-region capture + local OCR, NO tab switch. Replaces FieldReader.ReadSource()'s Escript-tab UIA-tree walk entirely. See Uia/OcrFieldReader.cs.</summary>
-    private async Task RefreshFromOcrAsync(PioneerRxWindow window, PrescriptionRecord entered, int generation, RefreshTiming timing)
+    private async Task RefreshFromOcrAsync(PioneerRxWindow window, PrescriptionRecord entered, int generation, RefreshTiming timing, bool allowFastPass = false, int retryAttempt = 0)
     {
+        // Captured now: `window` is disposed when RefreshCoreAsync returns,
+        // and a thin-read retry (scheduled below, runs later) must compare
+        // against the screen this read was taken on.
+        var rxAtRead = window.RxNumber;
+        var screenAtRead = window.ScreenName;
+
         NonEscriptMessage = ""; // reset before this pass decides fresh — see property doc
         // Not applicable on this path — reset so a STALE value from a
         // previous Uia-mode refresh (the pharmacist toggled Method
@@ -680,18 +733,63 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
         RefillsTotalFillsLabelSeen = null;
         RefillsTotalFillsLabelPrefix = null;
 
-        OcrCaptureResult ocrResult;
-        IsOcrReading = true;
-        try
+        async Task<OcrCaptureResult> ReadOcrAsync(bool allowFastCrop)
         {
-            ocrResult = await _ocrFieldReader.ReadSourceFromOcrAsync(window, _settings, _overlayVisibilityController);
-        }
-        finally
-        {
-            IsOcrReading = false;
+            IsOcrReading = true;
+            try
+            {
+                return await _ocrFieldReader.ReadSourceFromOcrAsync(window, _settings, _overlayVisibilityController, allowFastCrop);
+            }
+            finally
+            {
+                IsOcrReading = false;
+            }
         }
 
+        // FAST FIRST PASS (Will, MSG#1850: "read a small area and look for
+        // the key info"). For an automatic new-Rx/new-screen refresh, the
+        // OCR first reads only the top-left area where text lived last
+        // time (OcrExtentMemory). FastPassPolicy.Decide accepts that read
+        // ONLY if the engine found every key field in it and nothing sits
+        // against a trimmed edge; otherwise the extent memory is reset and
+        // the FULL region is read in this same refresh — exactly today's
+        // behavior, so accuracy can never drop below it.
+        VerifyResult? fastResult = null;
+        var ocrResult = await ReadOcrAsync(allowFastPass);
+
         if (generation != _refreshGeneration) return; // superseded by a newer refresh while we were awaiting OCR
+
+        if (ocrResult.Error is null && ocrResult.Crop is { } crop)
+        {
+            var croppedWords = ocrResult.Words;
+            var croppedOcrMs = ocrResult.OcrMs;
+            var croppedUsability = OcrSourceUsability.Evaluate(croppedWords);
+
+            VerifyResult? candidate = null;
+            if (croppedUsability == OcrSourceUsabilityDecision.Usable)
+            {
+                var candidateStopwatch = Stopwatch.StartNew();
+                candidate = await _engineClient.VerifyAsync(croppedWords, entered, skipDrugLookup: true);
+                timing.EngineMs = candidateStopwatch.ElapsedMilliseconds;
+
+                if (generation != _refreshGeneration) return;
+            }
+
+            var outcome = FastPassPolicy.Decide(croppedUsability, candidate, croppedWords, crop);
+            if (outcome == FastPassOutcome.Accept)
+            {
+                fastResult = candidate;
+                OcrLogger.LogTiming(CheckSpeedTracker.FormatFastPassUsed(crop, croppedOcrMs));
+            }
+            else
+            {
+                _ocrFieldReader.ExtentMemory.Reset();
+                OcrLogger.LogTiming(CheckSpeedTracker.FormatFastPassFallback(outcome, crop, croppedOcrMs));
+
+                ocrResult = await ReadOcrAsync(allowFastCrop: false);
+                if (generation != _refreshGeneration) return;
+            }
+        }
 
         // ocrResult already carries Stopwatch-timed capture/OCR splits
         // (see Uia/OcrFieldReader.cs ReadSourceFromOcrAsync) — feed them
@@ -711,6 +809,7 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
             StatusMessage = ocrResult.Error;
             ClearCategories();
             UpdateSummary(null);
+            ScheduleThinReadRetry(ThinReadKind.ReadError, retryAttempt, rxAtRead, screenAtRead, generation);
             return;
         }
 
@@ -741,6 +840,7 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
                              "Check the capture region (Engine settings) and the raw OCR text below.";
             ClearCategories();
             UpdateSummary(null);
+            ScheduleThinReadRetry(ThinReadKind.TooSparse, retryAttempt, rxAtRead, screenAtRead, generation);
             return;
         }
 
@@ -764,9 +864,14 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
         // Phase 1: fast pass, skips the drug lookup entirely. Sends the
         // raw OCR words straight to the engine (v1) — see
         // Engine/EngineClient.cs VerifyAsync(IReadOnlyList&lt;OcrWord&gt;, ...).
-        var engineStopwatch = Stopwatch.StartNew();
-        var fastResult = await _engineClient.VerifyAsync(ocrWords, entered, skipDrugLookup: true);
-        timing.EngineMs = engineStopwatch.ElapsedMilliseconds;
+        // (Already done above when the small-area first pass was accepted —
+        // its engine result is reused instead of calling the engine again.)
+        if (fastResult is null)
+        {
+            var engineStopwatch = Stopwatch.StartNew();
+            fastResult = await _engineClient.VerifyAsync(ocrWords, entered, skipDrugLookup: true);
+            timing.EngineMs = engineStopwatch.ElapsedMilliseconds;
+        }
 
         // See RefillsOcrRegionWords' own doc — refills never depends on
         // the (not-yet-run) drug lookup, so fastResult already carries
@@ -782,10 +887,20 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
             return;
         }
 
+        // Learn where text lives, from COMPLETE full reads only (never from
+        // a fast read, which could only ever shrink the memory further):
+        // every key field was found, so this extent provably held all the
+        // key info. See OcrExtentMemory.
+        if (ocrResult.Crop is null && FastPassPolicy.MissingKeyFields(fastResult).Count == 0)
+        {
+            _ocrFieldReader.ExtentMemory.Learn(ocrWords, ocrResult.RegionWidth, ocrResult.RegionHeight);
+        }
+
         var renderStopwatch = Stopwatch.StartNew();
         PopulateRows(fastResult);
         UpdateSummary(fastResult.Summary);
         timing.RenderMs = renderStopwatch.ElapsedMilliseconds;
+        RaiseVerdictsRendered();
 
         StatusMessage = $"Checked {DateTime.Now:h:mm:ss tt} ({timing.Phase1TotalMs}ms). Drug lookup running…";
         OcrLogger.LogTiming(RxLogFormatter.FormatTimingLine(timing, CurrentCaptureExclusionActive));
@@ -1046,6 +1161,7 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
         PopulateRows(fastResult);
         UpdateSummary(fastResult.Summary);
         timing.RenderMs = renderStopwatch.ElapsedMilliseconds;
+        RaiseVerdictsRendered();
 
         StatusMessage = $"Checked {DateTime.Now:h:mm:ss tt} ({timing.Phase1TotalMs}ms). Drug lookup running…";
         OcrLogger.LogTiming(RxLogFormatter.FormatTimingLine(timing, CurrentCaptureExclusionActive));
@@ -1087,8 +1203,9 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
     /// panel read, so it's safe to poll frequently without hammering
     /// PioneerRx or the machine.
     /// </summary>
-    public async Task WatchAsync()
+    public async Task WatchAsync(DetectionSource source = DetectionSource.Poll)
     {
+        var detectedMs = CheckSpeedTracker.NowMs();
         var signature = PioneerRxWindow.GetScreenSignature();
         var previous = _lastWatchedSignature;
         _lastWatchedSignature = signature;
@@ -1104,8 +1221,18 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
             return;
         }
 
-        var changed = previous is null || !previous.Value.Present || previous.Value.RxNumber != signature.RxNumber;
+        // Also refreshes when only the SCREEN NAME changed on the same Rx
+        // (Pre-Check Rx -> Edit Rx and back, Will MSG#1850): the entered
+        // data may have changed, and the stale boxes were already cleared
+        // by the coordinator's ScreenIdentity.IsStale gate.
+        var changed = ScreenIdentity.NeedsRefresh(
+            previous is { Present: true }, previous?.RxNumber, previous?.ScreenName,
+            signature.RxNumber, signature.ScreenName);
         if (!changed) return;
+
+        // Speed measurement: when (and via which path) this change was
+        // first noticed — completed when the boxes are drawn.
+        CheckSpeed.MarkDetected(source, signature.RxNumber, detectedMs);
 
         // ADDENDUM item 7 (round 4 — same staleness hazard the integrated
         // boxes layer fixes via RxIdentityGate, applied here trivially:
@@ -1121,7 +1248,41 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
         ClearCategories();
         UpdateSummary(null);
 
-        await RefreshAsync();
+        await RefreshCoreAsync(allowFastPass: true, retryAttempt: 0);
+    }
+
+    /// <summary>
+    /// Automatic re-read of a thin/failed first read (Will, MSG#1850) —
+    /// see ThinReadRetryPolicy. Fire-and-forget by design (never blocks the
+    /// refresh that scheduled it) and bounded: the attempt counter only
+    /// goes up, MaxRetries stops it, and it silently stands down the moment
+    /// a newer refresh started or PioneerRx is no longer on the same Rx and
+    /// screen. Never throws.
+    /// </summary>
+    private void ScheduleThinReadRetry(ThinReadKind kind, int retriesSoFar, string? rx, string? screen, int generation)
+    {
+        if (!ThinReadRetryPolicy.ShouldRetry(kind, retriesSoFar)) return;
+        _ = RetryThinReadAsync(retriesSoFar + 1, rx, screen, generation);
+    }
+
+    private async Task RetryThinReadAsync(int attempt, string? rx, string? screen, int generation)
+    {
+        try
+        {
+            await Task.Delay(ThinReadRetryPolicy.DelayMs);
+
+            if (generation != _refreshGeneration) return; // a newer refresh (Rx change, manual Refresh, earlier retry) owns this now
+
+            var current = PioneerRxWindow.GetScreenSignature();
+            if (!ThinReadRetryPolicy.IsSameScreen(rx, screen, current.Present, current.RxNumber, current.ScreenName)) return;
+
+            OcrLogger.LogTiming($"Timing: thin-read retry {attempt}/{ThinReadRetryPolicy.MaxRetries} after {ThinReadRetryPolicy.DelayMs}ms");
+            await RefreshCoreAsync(allowFastPass: false, retryAttempt: attempt);
+        }
+        catch (Exception ex)
+        {
+            try { OcrLogger.LogTiming($"Timing: thin-read retry failed {ex.GetType().Name}"); } catch { /* logging must never throw */ }
+        }
     }
 
     /// <summary>
@@ -1139,6 +1300,7 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
         // match at this EXACT moment, not any earlier (see
         // _pendingRxIdentity's doc).
         CurrentVerdictsRxIdentity = _pendingRxIdentity;
+        CurrentVerdictsScreenName = _pendingScreenName;
 
         foreach (var category in Categories) category.Rows.Clear();
 
@@ -1297,6 +1459,7 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
         timing.Phase2Ms = phase2Ms;
         StatusMessage = $"Checked {DateTime.Now:h:mm:ss tt}.";
         OcrLogger.LogTiming(RxLogFormatter.FormatTimingLine(timing, CurrentCaptureExclusionActive));
+        RaiseVerdictsRendered(); // the drug box can now show its real verdict — draw it at once
     }
 
     /// <summary>
@@ -1342,6 +1505,8 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
         // nothing to keep both in lockstep defensively).
         CurrentVerdictsRxIdentity = null;
         _pendingRxIdentity = null;
+        CurrentVerdictsScreenName = null;
+        _pendingScreenName = null;
     }
 
     /// <summary>Replaces Notes' contents and recomputes HasNotes — shared by RefreshAsync's ReadSource call and every ClearCategories early-return.</summary>

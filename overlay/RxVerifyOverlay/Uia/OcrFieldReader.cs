@@ -33,6 +33,9 @@ public sealed class OcrFieldReader
 {
     private readonly IOcrEngine _ocrEngine;
 
+    /// <summary>Where text lived in the last complete full read — drives the small-area first pass. See Ocr/FastPassPolicy.cs OcrExtentMemory.</summary>
+    public OcrExtentMemory ExtentMemory { get; } = new();
+
     public OcrFieldReader(IOcrEngine? ocrEngine = null)
     {
         _ocrEngine = ocrEngine ?? new WindowsMediaOcrEngine();
@@ -63,7 +66,7 @@ public sealed class OcrFieldReader
     /// call. Null is accepted (no-op, capture proceeds unguarded) so this
     /// class stays usable/testable without a live WPF window.
     /// </summary>
-    public async Task<OcrCaptureResult> ReadSourceFromOcrAsync(PioneerRxWindow window, OverlaySettings settings, IOverlayVisibilityController? overlayVisibilityController = null)
+    public async Task<OcrCaptureResult> ReadSourceFromOcrAsync(PioneerRxWindow window, OverlaySettings settings, IOverlayVisibilityController? overlayVisibilityController = null, bool allowFastCrop = false)
     {
         var totalStopwatch = Stopwatch.StartNew();
         try
@@ -80,7 +83,24 @@ public sealed class OcrFieldReader
                 };
             }
 
-            var (bitmapResult, hideWaitMs, blitMs) = await CaptureRegionGuardedAsync(region, overlayVisibilityController);
+            // FAST FIRST PASS (Will, MSG#1850 — "read a small area"): when
+            // the caller asked for it AND a previous complete full read
+            // taught us where text actually lives (see OcrExtentMemory),
+            // capture/OCR only that top-left area of the same region.
+            // Same origin, same 2x upscale, so every word is recognized
+            // exactly as it would be in the full read — the caller
+            // (OverlayViewModel.RefreshFromOcrAsync) decides via
+            // FastPassPolicy whether this result may stand in for the
+            // full one, and otherwise calls again with allowFastCrop false.
+            CropGeometry? appliedCrop = null;
+            var captureRect = region;
+            if (allowFastCrop && ExtentMemory.TryGetCrop(region.Width, region.Height, out var crop))
+            {
+                appliedCrop = crop;
+                captureRect = new Rectangle(region.Left, region.Top, crop.CropWidth, crop.CropHeight);
+            }
+
+            var (bitmapResult, hideWaitMs, blitMs) = await CaptureRegionGuardedAsync(captureRect, overlayVisibilityController);
             using var bitmap = bitmapResult;
             var captureMs = regionResolveMs + hideWaitMs + blitMs;
 
@@ -105,7 +125,10 @@ public sealed class OcrFieldReader
                 OcrMs = ocrMs,
                 TotalMs = totalMs,
                 CharCount = ocrText.Text.Length,
-                OcrScaleFactor = ocrText.OcrScaleFactor
+                OcrScaleFactor = ocrText.OcrScaleFactor,
+                RegionWidth = region.Width,
+                RegionHeight = region.Height,
+                Crop = appliedCrop
             };
         }
         catch (Exception ex)

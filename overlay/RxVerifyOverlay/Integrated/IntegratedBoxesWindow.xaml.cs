@@ -273,7 +273,25 @@ public sealed partial class IntegratedBoxesWindow : Window
         var exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
         SetWindowLong(_hwnd, GWL_EXSTYLE, exStyle | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
         _hitTestTransparent = true;
+
+        // Efficiency (Will, MSG#1850): keep these boxes out of every screen
+        // capture at the OS level, same as MainWindow does for itself. The
+        // OCR capture otherwise sees the coloured boxes drawn over the very
+        // text it is reading (a re-read of the same Rx while boxes show).
+        // Best-effort: a failure (pre-2004 Windows) just leaves the
+        // previous behavior.
+        try { IsExcludedFromCapture = SetWindowDisplayAffinity(_hwnd, WdaExcludeFromCapture); }
+        catch { IsExcludedFromCapture = false; }
     }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+
+    /// <summary>Same value MainWindow uses — Windows 10 2004+ (this project targets 10.0.19041).</summary>
+    private const uint WdaExcludeFromCapture = 0x00000011;
+
+    /// <summary>True once WDA_EXCLUDEFROMCAPTURE was applied to this window's HWND.</summary>
+    public bool IsExcludedFromCapture { get; private set; }
 
     /// <summary>See NativeWindowPositioning.Reposition — physical pixels, exactly matching PioneerRxWindow.WindowBounds.</summary>
     public void RepositionPhysical(int x, int y, int width, int height) => NativeWindowPositioning.Reposition(_hwnd, x, y, width, height);

@@ -32,11 +32,8 @@ namespace RxVerifyOverlay.Uia;
 /// </summary>
 public sealed class TitleChangeWatcher : IDisposable
 {
-    private const uint EVENT_OBJECT_NAMECHANGE = 0x800C;
     private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
     private const uint WINEVENT_SKIPOWNPROCESS = 0x0002; // don't react to this overlay's own window retitling itself (e.g. UpdateMethodBadge) — it's never a PioneerRx transition
-    private const int OBJID_WINDOW = 0;
-    private const int CHILDID_SELF = 0;
 
     private delegate void WinEventProc(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
 
@@ -56,8 +53,17 @@ public sealed class TitleChangeWatcher : IDisposable
 
     private readonly DispatcherTimer _debounceTimer;
     private readonly Action _onTitleChanged;
+    private readonly Action<WinEventKind, long>? _onImmediate;
 
+    // Extra hooks (Will, MSG#1850: clear the boxes the moment the Rx
+    // window closes, hides, or another window takes over). Optional — if
+    // any fails to install, the name-change hook plus the 250ms poll still
+    // behave exactly as before.
     private IntPtr _hook = IntPtr.Zero;
+    private IntPtr _hookDestroy = IntPtr.Zero;
+    private IntPtr _hookHide = IntPtr.Zero;
+    private IntPtr _hookForeground = IntPtr.Zero;
+    private long? _lastImmediateMs;
     private bool _disposed;
 
     /// <param name="onTitleChanged">
@@ -69,9 +75,19 @@ public sealed class TitleChangeWatcher : IDisposable
     /// poll-triggered check can never behave differently — this class
     /// only decides WHEN to check, never what "changed" means.
     /// </param>
-    public TitleChangeWatcher(Action onTitleChanged)
+    /// <param name="onImmediate">
+    /// Optional. Invoked on the Dispatcher thread WITHOUT the 50ms
+    /// debounce, leading-edge throttled (<see cref="EventThrottle"/>), for
+    /// events that mean "the Rx screen may be gone/changed": the tracked
+    /// Rx window closing or hiding, PioneerRx or another app taking the
+    /// foreground. The callback must be cheap and must only HIDE boxes
+    /// (never start an OCR refresh) — the debounced
+    /// <paramref name="onTitleChanged"/> still follows for the full check.
+    /// </param>
+    public TitleChangeWatcher(Action onTitleChanged, Action<WinEventKind, long>? onImmediate = null)
     {
         _onTitleChanged = onTitleChanged;
+        _onImmediate = onImmediate;
         _procDelegate = OnWinEvent;
 
         // DEBOUNCE: a single real transition (e.g. PioneerRx opening a
@@ -101,15 +117,42 @@ public sealed class TitleChangeWatcher : IDisposable
         try
         {
             _hook = SetWinEventHook(
-                EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE,
+                WinEventFilter.EventObjectNameChange, WinEventFilter.EventObjectNameChange,
                 IntPtr.Zero, _procDelegate,
                 idProcess: 0, idThread: 0,
                 WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-            return _hook != IntPtr.Zero;
+            if (_hook == IntPtr.Zero) return false;
+
+            // Optional extras — only worth installing when something
+            // consumes them. Failure of any one is silently ignored.
+            if (_onImmediate is not null)
+            {
+                _hookDestroy = TryInstall(WinEventFilter.EventObjectDestroy);
+                _hookHide = TryInstall(WinEventFilter.EventObjectHide);
+                _hookForeground = TryInstall(WinEventFilter.EventSystemForeground);
+            }
+
+            return true;
         }
         catch
         {
             return false;
+        }
+    }
+
+    private IntPtr TryInstall(uint eventType)
+    {
+        try
+        {
+            return SetWinEventHook(
+                eventType, eventType,
+                IntPtr.Zero, _procDelegate,
+                idProcess: 0, idThread: 0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        }
+        catch
+        {
+            return IntPtr.Zero;
         }
     }
 
@@ -122,7 +165,30 @@ public sealed class TitleChangeWatcher : IDisposable
         // keystroke) — without this filter, typing anywhere on the
         // desktop would debounce-trigger a signature check, turning this
         // into a poll faster than the 250ms one it's meant to improve on.
-        if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || hwnd == IntPtr.Zero) return;
+        var kind = WinEventFilter.Classify(eventType);
+        if (kind == WinEventKind.Other) return;
+
+        // Cheap native lookups only (no UIA) — this runs for every window
+        // event of these kinds on the whole desktop. NAMECHANGE only needs
+        // the tracked-handle compare (its own filter is unchanged: any
+        // process); the process-id lookup is for the other kinds.
+        var tracked = PioneerRxWindow.TrackedWindowHandle;
+        var hasTracked = tracked != IntPtr.Zero;
+        var isTracked = hasTracked && hwnd == tracked;
+        var isPioneer = isTracked;
+        if (kind == WinEventKind.Foreground && !isTracked)
+        {
+            var pioneerPid = PioneerRxWindow.LastPioneerProcessId;
+            isPioneer = pioneerPid != 0 && PioneerRxWindow.ProcessIdOf(hwnd) == pioneerPid;
+        }
+
+        if (!WinEventFilter.ShouldReact(kind, idObject, idChild, hwnd == IntPtr.Zero, isPioneer, isTracked, hasTracked)) return;
+
+        // Which events also get the immediate (no debounce) hide check:
+        // everything that passed the filter EXCEPT a title change of some
+        // window that is not the tracked Rx window (those only get the
+        // debounced check, exactly as before).
+        var immediate = kind != WinEventKind.NameChange || isTracked;
 
         // MARSHAL TO THE DISPATCHER: this callback arrives via the
         // message loop of whatever thread called SetWinEventHook (the UI
@@ -139,12 +205,44 @@ public sealed class TitleChangeWatcher : IDisposable
 
         if (dispatcher.CheckAccess())
         {
-            RestartDebounce();
+            Handle(immediate, kind, dwmsEventTime);
         }
         else
         {
-            dispatcher.BeginInvoke(RestartDebounce);
+            dispatcher.BeginInvoke(() => Handle(immediate, kind, dwmsEventTime));
         }
+    }
+
+    /// <summary>
+    /// Milliseconds since the OS raised the event (same GetTickCount clock
+    /// as dwmsEventTime, which wraps at 32 bits — hence the uint math). A
+    /// nonsense value (clock quirk) is treated as 0 rather than trusted.
+    /// </summary>
+    private static long EventAgeMs(uint dwmsEventTime)
+    {
+        var age = unchecked((uint)Environment.TickCount - dwmsEventTime);
+        return age > 60_000 ? 0 : age;
+    }
+
+    private void Handle(bool immediate, WinEventKind kind, uint dwmsEventTime)
+    {
+        if (_disposed) return;
+
+        // Immediate, leading-edge-throttled hide path for events that mean
+        // the Rx screen may be gone or changed (see OnWinEvent's
+        // `immediate`).
+        if (_onImmediate is not null && immediate)
+        {
+            var now = Diagnostics.CheckSpeedTracker.NowMs();
+            if (EventThrottle.ShouldRunNow(_lastImmediateMs, now))
+            {
+                _lastImmediateMs = now;
+                try { _onImmediate(kind, EventAgeMs(dwmsEventTime)); }
+                catch { /* a failing hide check must never take down the hook callback */ }
+            }
+        }
+
+        RestartDebounce();
     }
 
     private void RestartDebounce()
@@ -160,10 +258,11 @@ public sealed class TitleChangeWatcher : IDisposable
         _disposed = true;
         _debounceTimer.Stop();
 
-        if (_hook != IntPtr.Zero)
+        foreach (var hook in new[] { _hook, _hookDestroy, _hookHide, _hookForeground })
         {
-            UnhookWinEvent(_hook);
-            _hook = IntPtr.Zero;
+            if (hook != IntPtr.Zero) UnhookWinEvent(hook);
         }
+
+        _hook = _hookDestroy = _hookHide = _hookForeground = IntPtr.Zero;
     }
 }

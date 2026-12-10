@@ -101,6 +101,13 @@ public sealed class OcrCaptureResult
     /// <summary>See OcrTextResult.OcrScaleFactor — passed straight through from the engine's result, diagnostics only.</summary>
     public double OcrScaleFactor { get; init; } = 1.0;
 
+    /// <summary>Full capture-region size this read resolved (before any fast-pass crop) — what OcrExtentMemory is keyed on. Zero when the region could not be resolved.</summary>
+    public int RegionWidth { get; init; }
+    public int RegionHeight { get; init; }
+
+    /// <summary>Non-null when this read OCR'd only a small top-left area of the region (fast first pass, see FastPassPolicy); null for a normal full read.</summary>
+    public CropGeometry? Crop { get; init; }
+
     /// <summary>Non-null on any capture/recognition failure — see OcrFieldReader.ReadSourceFromOcrAsync's catch block. Words is empty in that case, never partially populated.</summary>
     public string? Error { get; init; }
 }
