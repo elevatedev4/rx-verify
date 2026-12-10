@@ -37,26 +37,37 @@ public enum FastPassOutcome
     FallbackKeyFieldMissing,
 
     /// <summary>Text reaches the trimmed edge of the small area, so the pane may continue past it.</summary>
-    FallbackCropEdgeTouched
+    FallbackCropEdgeTouched,
+
+    /// <summary>The text size in this read differs from the size the area was learned at (different DPI/scale/zoom with the same pixel size), so the learned area does not describe this screen.</summary>
+    FallbackScaleChanged
 }
 
 /// <summary>
 /// "Read a small area, look for the key info" (Will, MSG#1850) — the pure
 /// decision half. A first-pass OCR of only the part of the Escript pane
 /// that previously held text (see <see cref="OcrExtentMemory"/>) is used
-/// ONLY when it provably gives the same answer the full read would:
+/// ONLY when it gives the same answer the full read would.
 ///
-///   1. the same pixels at the same 2x scale are read (the crop only drops
-///      blank margin, it never lowers the OCR resolution, so each word is
-///      recognized exactly as in a full read);
-///   2. every key field the engine compares came back with a usable
-///      source value (not missing, not "unparseable"/"not provided");
-///   3. no text sits within a guard distance of an edge that was trimmed,
-///      so nothing was cut off mid-line.
+/// THE PROOF is not in this class: OcrFieldReader captures the FULL
+/// region and trims a margin only where <see cref="BlankMarginCheck"/>
+/// shows the captured pixels are one flat colour — a margin that cannot
+/// hold a glyph — so nothing any comparator reads (Substitutions/DAW,
+/// phone, addresses, an "Available" date, notes) can be hiding in what
+/// was not read, even a field the previous Rx did not have. Every pixel
+/// that is read is read at the same 2x scale and origin as a full read.
 ///
-/// ANY doubt falls back to the full read in the same refresh, which is
-/// exactly today's behavior. Pure/static, no WPF/UIA/WinRT — unit-tested
-/// in FastPassPolicyTests.
+/// This class is the DEFENSE IN DEPTH on top of that proof; ANY doubt
+/// falls back to the full read in the same refresh (today's behavior):
+///
+///   1. the text size matches what the area was learned at (a DPI/zoom
+///      change with the same pixel size means the memory is not about
+///      this screen);
+///   2. no text sits within a guard distance of an edge that was trimmed;
+///   3. every key field the engine compares came back with a usable
+///      source value (not missing, not "unparseable").
+///
+/// Pure/static, no WPF/UIA/WinRT — unit-tested in FastPassPolicyTests.
 /// </summary>
 public static class FastPassPolicy
 {
@@ -85,6 +96,22 @@ public static class FastPassPolicy
         var heights = words.Where(w => !string.IsNullOrWhiteSpace(w.Text) && w.H > 0).Select(w => w.H).OrderBy(h => h).ToList();
         if (heights.Count == 0) return 0;
         return heights[heights.Count / 2];
+    }
+
+    /// <summary>How far the median text height may differ from the learned one (as a fraction of the learned one) and still count as the same screen scale.</summary>
+    public const double ScaleTolerance = 0.10;
+
+    /// <summary>
+    /// True when the text size now matches the size the area was learned at
+    /// (within <see cref="ScaleTolerance"/>). The learned area is keyed on
+    /// the region's pixel size only, so the same WxH at a different DPI or
+    /// zoom would otherwise reuse an area measured for different text.
+    /// Either height unknown (&lt;= 0) counts as NOT agreeing.
+    /// </summary>
+    public static bool MedianHeightsAgree(double learned, double current)
+    {
+        if (learned <= 0 || current <= 0) return false;
+        return Math.Abs(current - learned) <= learned * ScaleTolerance;
     }
 
     /// <summary>Blank margin kept beyond the learned text extent: about 5 text lines, never less than 60px.</summary>
@@ -150,11 +177,13 @@ public static class FastPassPolicy
         OcrSourceUsabilityDecision usability,
         VerifyResult? engineResult,
         IReadOnlyList<OcrWord> words,
-        CropGeometry crop)
+        CropGeometry crop,
+        double learnedMedianWordHeight)
     {
         if (usability == OcrSourceUsabilityDecision.TooSparse) return FastPassOutcome.FallbackSparse;
         if (usability == OcrSourceUsabilityDecision.NotAnEscript) return FastPassOutcome.FallbackNotEscript;
         if (engineResult is null || !string.IsNullOrEmpty(engineResult.Error)) return FastPassOutcome.FallbackEngineError;
+        if (!MedianHeightsAgree(learnedMedianWordHeight, MedianWordHeight(words))) return FastPassOutcome.FallbackScaleChanged;
         if (!CropEdgesClear(words, crop)) return FastPassOutcome.FallbackCropEdgeTouched;
         if (MissingKeyFields(engineResult).Count > 0) return FastPassOutcome.FallbackKeyFieldMissing;
         return FastPassOutcome.Accept;
@@ -164,7 +193,10 @@ public static class FastPassPolicy
 /// <summary>
 /// Remembers how much of the Escript capture region actually held text the
 /// last time a COMPLETE full read happened (all key fields found), so the
-/// next new-Rx read can OCR just that area plus a safety margin. Learned
+/// next new-Rx read can PROPOSE to OCR just that area plus a safety margin.
+/// It is only a proposal: the margin it would drop must still be proven
+/// blank in the new capture (BlankMarginCheck), because the next Rx may have
+/// text this one did not. Learned
 /// only from full reads, never from fast ones; reset on any fallback so a
 /// longer-than-usual Rx costs one wasted attempt and then re-learns.
 /// Single-threaded (UI thread) — no locking.
@@ -179,8 +211,12 @@ public sealed class OcrExtentMemory
     private int _cropWidth;
     private int _cropHeight;
     private bool _learned;
+    private double _medianWordHeight;
 
     public bool HasMemory => _learned;
+
+    /// <summary>Median OCR word height of the full read the area was learned from (0 when nothing learned) — compared against the fast read's own by <see cref="FastPassPolicy.MedianHeightsAgree"/>.</summary>
+    public double LearnedMedianWordHeight => _learned ? _medianWordHeight : 0;
 
     public void Reset() => _learned = false;
 
@@ -203,7 +239,11 @@ public sealed class OcrExtentMemory
 
         if (maxRight <= 0 || maxBottom <= 0) { Reset(); return; }
 
-        var margin = FastPassPolicy.MarginFor(FastPassPolicy.MedianWordHeight(words));
+        var median = FastPassPolicy.MedianWordHeight(words);
+        if (median <= 0) { Reset(); return; }
+
+        var margin = FastPassPolicy.MarginFor(median);
+        _medianWordHeight = median;
         _regionWidth = regionWidth;
         _regionHeight = regionHeight;
         _cropWidth = (int)Math.Min(regionWidth, Math.Ceiling(maxRight) + margin);

@@ -285,6 +285,26 @@ public class EventThrottleTests
     {
         Assert.True(EventThrottle.ShouldRunNow(5000, 100));
     }
+
+    [Theory]
+    [InlineData(1000, 1000, 30)]   // swallowed at once: wait the whole gap
+    [InlineData(1000, 1010, 20)]
+    [InlineData(1000, 1029, 1)]    // almost there: never zero
+    public void TrailingCheck_LandsWhenTheGapHasPassed(long last, long now, long expectedDelay)
+    {
+        Assert.Equal(expectedDelay, EventThrottle.TrailingDelayMs(last, now));
+        // ...and at that moment the throttle lets it through.
+        Assert.True(EventThrottle.ShouldRunNow(last, now + expectedDelay));
+    }
+
+    [Fact]
+    public void TrailingDelay_IsAlwaysWithinOneAndTheGap()
+    {
+        Assert.Equal(1, EventThrottle.TrailingDelayMs(null, 100));
+        Assert.Equal(1, EventThrottle.TrailingDelayMs(5000, 100));    // clock went backwards
+        Assert.Equal(1, EventThrottle.TrailingDelayMs(1000, 9000));   // gap long past
+        Assert.Equal(EventThrottle.MinGapMs, EventThrottle.TrailingDelayMs(1000, 1000));
+    }
 }
 
 public class AttachMemoPolicyTests

@@ -749,11 +749,13 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
         // FAST FIRST PASS (Will, MSG#1850: "read a small area and look for
         // the key info"). For an automatic new-Rx/new-screen refresh, the
         // OCR first reads only the top-left area where text lived last
-        // time (OcrExtentMemory). FastPassPolicy.Decide accepts that read
-        // ONLY if the engine found every key field in it and nothing sits
-        // against a trimmed edge; otherwise the extent memory is reset and
-        // the FULL region is read in this same refresh — exactly today's
-        // behavior, so accuracy can never drop below it.
+        // time (OcrExtentMemory) — and only the sides whose dropped margin
+        // OcrFieldReader proved flat/blank in the fresh capture, so no
+        // field (even one the previous Rx lacked) can hide outside it.
+        // FastPassPolicy.Decide adds belt-and-braces checks (text scale,
+        // trimmed edges, key fields found); on any doubt the extent
+        // memory is reset and the FULL region is read in this same
+        // refresh — exactly today's behavior.
         VerifyResult? fastResult = null;
         var ocrResult = await ReadOcrAsync(allowFastPass);
 
@@ -775,7 +777,7 @@ public sealed class OverlayViewModel : INotifyPropertyChanged
                 if (generation != _refreshGeneration) return;
             }
 
-            var outcome = FastPassPolicy.Decide(croppedUsability, candidate, croppedWords, crop);
+            var outcome = FastPassPolicy.Decide(croppedUsability, candidate, croppedWords, crop, _ocrFieldReader.ExtentMemory.LearnedMedianWordHeight);
             if (outcome == FastPassOutcome.Accept)
             {
                 fastResult = candidate;

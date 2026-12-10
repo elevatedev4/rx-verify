@@ -38,21 +38,21 @@ public class FastPassPolicyTests
     [Fact]
     public void Accepts_WhenUsableAllKeyFieldsFoundAndEdgesClear()
     {
-        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, CompleteResult(), WordsWithin(300, 200), TrimmedCrop);
+        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, CompleteResult(), WordsWithin(300, 200), TrimmedCrop, LearnedMedian);
         Assert.Equal(FastPassOutcome.Accept, outcome);
     }
 
     [Fact]
     public void FallsBack_WhenSparse()
     {
-        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.TooSparse, CompleteResult(), WordsWithin(300, 200), TrimmedCrop);
+        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.TooSparse, CompleteResult(), WordsWithin(300, 200), TrimmedCrop, LearnedMedian);
         Assert.Equal(FastPassOutcome.FallbackSparse, outcome);
     }
 
     [Fact]
     public void FallsBack_WhenEscriptMarkerMissing_BecauseItMayHaveBeenTrimmedAway()
     {
-        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.NotAnEscript, null, WordsWithin(300, 200), TrimmedCrop);
+        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.NotAnEscript, null, WordsWithin(300, 200), TrimmedCrop, LearnedMedian);
         Assert.Equal(FastPassOutcome.FallbackNotEscript, outcome);
     }
 
@@ -60,12 +60,12 @@ public class FastPassPolicyTests
     public void FallsBack_WhenEngineResultMissingOrErrored()
     {
         Assert.Equal(FastPassOutcome.FallbackEngineError,
-            FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, null, WordsWithin(300, 200), TrimmedCrop));
+            FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, null, WordsWithin(300, 200), TrimmedCrop, LearnedMedian));
 
         var errored = CompleteResult();
         errored.Error = "engine unavailable";
         Assert.Equal(FastPassOutcome.FallbackEngineError,
-            FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, errored, WordsWithin(300, 200), TrimmedCrop));
+            FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, errored, WordsWithin(300, 200), TrimmedCrop, LearnedMedian));
     }
 
     [Fact]
@@ -74,7 +74,7 @@ public class FastPassPolicyTests
         var result = CompleteResult();
         result.Verdicts.RemoveAll(v => v.Field == "sig");
 
-        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, result, WordsWithin(300, 200), TrimmedCrop);
+        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, result, WordsWithin(300, 200), TrimmedCrop, LearnedMedian);
         Assert.Equal(FastPassOutcome.FallbackKeyFieldMissing, outcome);
     }
 
@@ -84,7 +84,7 @@ public class FastPassPolicyTests
         var result = CompleteResult();
         result.Verdicts.First(v => v.Field == "quantity").SourceValue = "  ";
 
-        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, result, WordsWithin(300, 200), TrimmedCrop);
+        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, result, WordsWithin(300, 200), TrimmedCrop, LearnedMedian);
         Assert.Equal(FastPassOutcome.FallbackKeyFieldMissing, outcome);
     }
 
@@ -95,7 +95,7 @@ public class FastPassPolicyTests
         var refills = result.Verdicts.First(v => v.Field == "refills");
         refills.ReasonCode = "unparseable_source";
 
-        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, result, WordsWithin(300, 200), TrimmedCrop);
+        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, result, WordsWithin(300, 200), TrimmedCrop, LearnedMedian);
         Assert.Equal(FastPassOutcome.FallbackKeyFieldMissing, outcome);
     }
 
@@ -106,7 +106,7 @@ public class FastPassPolicyTests
         var result = CompleteResult();
         result.Verdicts.First(v => v.Field == "dateWritten").ReasonCode = "not_provided";
 
-        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, result, WordsWithin(300, 200), TrimmedCrop);
+        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, result, WordsWithin(300, 200), TrimmedCrop, LearnedMedian);
         Assert.Equal(FastPassOutcome.Accept, outcome);
     }
 
@@ -114,7 +114,7 @@ public class FastPassPolicyTests
     public void FallsBack_WhenTextTouchesTheTrimmedRightEdge()
     {
         var words = new List<OcrWord> { Word("alpha", 10, 10), Word("edge", 590 - 40, 20) }; // right = 590, crop width 600, guard 24
-        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, CompleteResult(), words, TrimmedCrop);
+        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, CompleteResult(), words, TrimmedCrop, LearnedMedian);
         Assert.Equal(FastPassOutcome.FallbackCropEdgeTouched, outcome);
     }
 
@@ -122,8 +122,51 @@ public class FastPassPolicyTests
     public void FallsBack_WhenTextTouchesTheTrimmedBottomEdge()
     {
         var words = new List<OcrWord> { Word("alpha", 10, 10), Word("edge", 20, 500 - 12 - 5) }; // bottom = 495, crop height 500
-        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, CompleteResult(), words, TrimmedCrop);
+        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, CompleteResult(), words, TrimmedCrop, LearnedMedian);
         Assert.Equal(FastPassOutcome.FallbackCropEdgeTouched, outcome);
+    }
+
+    // ---- scale (DPI/zoom) guard ----------------------------------------
+
+    private const double LearnedMedian = 12;
+
+    [Fact]
+    public void FallsBack_WhenTextSizeDiffersFromWhatWasLearned()
+    {
+        // Same pixel-size region, but this screen's text is 2x taller (e.g. different DPI): the learned area is not about this screen.
+        var bigWords = new List<OcrWord> { Word("alpha", 10, 10, 80, 24), Word("beta", 220, 160, 80, 24) };
+        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, CompleteResult(), bigWords, TrimmedCrop, LearnedMedian);
+        Assert.Equal(FastPassOutcome.FallbackScaleChanged, outcome);
+    }
+
+    [Fact]
+    public void FallsBack_WhenNothingWasLearnedAboutTextSize()
+    {
+        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, CompleteResult(), WordsWithin(300, 200), TrimmedCrop, 0);
+        Assert.Equal(FastPassOutcome.FallbackScaleChanged, outcome);
+    }
+
+    [Fact]
+    public void Accepts_WhenTextSizeIsWithinTolerance()
+    {
+        // 13px vs learned 12px = +8.3%, inside the 10% tolerance.
+        var words = new List<OcrWord> { Word("alpha", 10, 10, 40, 13), Word("beta", 220, 160, 40, 13) };
+        var outcome = FastPassPolicy.Decide(OcrSourceUsabilityDecision.Usable, CompleteResult(), words, TrimmedCrop, LearnedMedian);
+        Assert.Equal(FastPassOutcome.Accept, outcome);
+    }
+
+    [Theory]
+    [InlineData(12, 12, true)]
+    [InlineData(12, 13.1, true)]   // just inside +10%
+    [InlineData(12, 13.4, false)]
+    [InlineData(12, 10.9, true)]   // just inside -10%
+    [InlineData(12, 10.6, false)]
+    [InlineData(0, 12, false)]
+    [InlineData(12, 0, false)]
+    [InlineData(-1, -1, false)]
+    public void MedianHeightsAgree_UsesAboutTenPercent(double learned, double current, bool expected)
+    {
+        Assert.Equal(expected, FastPassPolicy.MedianHeightsAgree(learned, current));
     }
 
     // ---- edge guard -----------------------------------------------------
@@ -257,6 +300,27 @@ public class OcrExtentMemoryTests
 
         Assert.False(memory.TryGetCrop(1200, 800, out _));
         Assert.False(memory.TryGetCrop(1000, 900, out _));
+    }
+
+    [Fact]
+    public void Learn_RemembersTheMedianWordHeight()
+    {
+        var memory = new OcrExtentMemory();
+        Assert.Equal(0, memory.LearnedMedianWordHeight);
+
+        memory.Learn(new List<OcrWord> { Word("a", 10, 10, 40, 10), Word("b", 300, 200, 40, 12), Word("c", 100, 100, 40, 14) }, 1000, 800);
+        Assert.Equal(12, memory.LearnedMedianWordHeight);
+
+        memory.Reset();
+        Assert.Equal(0, memory.LearnedMedianWordHeight);
+    }
+
+    [Fact]
+    public void Learn_WithNoMeasurableTextHeight_LearnsNothing()
+    {
+        var memory = new OcrExtentMemory();
+        memory.Learn(new List<OcrWord> { Word("a", 10, 10, 40, 0), Word("b", 300, 200, 40, 0) }, 1000, 800);
+        Assert.False(memory.HasMemory);
     }
 
     [Fact]

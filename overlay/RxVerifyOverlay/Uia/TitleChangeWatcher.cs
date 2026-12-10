@@ -66,6 +66,16 @@ public sealed class TitleChangeWatcher : IDisposable
     private long? _lastImmediateMs;
     private bool _disposed;
 
+    // TRAILING re-check: an event swallowed by the leading-edge throttle
+    // (EventThrottle) still gets ONE immediate check right after the gap,
+    // so e.g. a foreground change landing 10ms after a hide event is not
+    // left to the 250ms poll. One-shot timer, restarted-never (the first
+    // swallowed event of a burst arms it; later ones just keep it armed).
+    private readonly DispatcherTimer _trailingTimer;
+    private bool _trailingPending;
+    private WinEventKind _trailingKind;
+    private long _trailingEventMs;
+
     /// <param name="onTitleChanged">
     /// Invoked on the Dispatcher (UI) thread, at most once per ~50ms
     /// burst of title-change notifications (see "DEBOUNCE" below).
@@ -98,6 +108,19 @@ public sealed class TitleChangeWatcher : IDisposable
         // things go quiet for ~50ms collapses a whole burst into a
         // single signature check, instead of hammering
         // PioneerRxWindow.GetScreenSignature() once per notification.
+        _trailingTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(EventThrottle.MinGapMs) };
+        _trailingTimer.Tick += (_, _) =>
+        {
+            _trailingTimer.Stop();
+            if (_disposed || !_trailingPending || _onImmediate is null) return;
+            _trailingPending = false;
+
+            var now = Diagnostics.CheckSpeedTracker.NowMs();
+            _lastImmediateMs = now;
+            try { _onImmediate(_trailingKind, Math.Max(0, now - _trailingEventMs)); }
+            catch { /* a failing hide check must never take down the timer */ }
+        };
+
         _debounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         _debounceTimer.Tick += (_, _) =>
         {
@@ -240,6 +263,16 @@ public sealed class TitleChangeWatcher : IDisposable
                 try { _onImmediate(kind, EventAgeMs(dwmsEventTime)); }
                 catch { /* a failing hide check must never take down the hook callback */ }
             }
+            else if (!_trailingPending)
+            {
+                // Throttled: re-check once when the gap has passed.
+                _trailingPending = true;
+                _trailingKind = kind;
+                _trailingEventMs = now - EventAgeMs(dwmsEventTime);
+                _trailingTimer.Interval = TimeSpan.FromMilliseconds(EventThrottle.TrailingDelayMs(_lastImmediateMs, now));
+                _trailingTimer.Stop();
+                _trailingTimer.Start();
+            }
         }
 
         RestartDebounce();
@@ -257,6 +290,7 @@ public sealed class TitleChangeWatcher : IDisposable
         if (_disposed) return;
         _disposed = true;
         _debounceTimer.Stop();
+        _trailingTimer.Stop();
 
         foreach (var hook in new[] { _hook, _hookDestroy, _hookHide, _hookForeground })
         {
