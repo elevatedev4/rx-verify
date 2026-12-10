@@ -83,6 +83,9 @@ public partial class MainWindow : Window, IOverlayVisibilityController
     // Models/OverlaySettings.cs DisplayMode).
     private bool _suppressDisplayModeChangeHandler = true;
 
+    /// <summary>Same defensive suppression for the "Red box on wrong fields" checkbox (starts true so InitializeComponent/startup sync never counts as a click).</summary>
+    private bool _suppressRedBoxHandler = true;
+
     // INTEGRATED DISPLAY MODE (Integrated/IntegratedOverlayCoordinator.cs)
     // — owns/drives the boxes-over-Pioneer layer and the in-ribbon control
     // box; this window only wires its *Requested events into the SAME
@@ -301,6 +304,11 @@ public partial class MainWindow : Window, IOverlayVisibilityController
             DisplaySeparateRadioButton.IsChecked = true;
         }
         _suppressDisplayModeChangeHandler = false;
+
+        // Red-box option checkbox — reflect the saved setting (default off)
+        // without treating it as a user click.
+        RedBoxOutlineCheckBox.IsChecked = _settings.RedBoxOutline;
+        _suppressRedBoxHandler = false;
 
         // INTEGRATED DISPLAY MODE (Integrated/IntegratedOverlayCoordinator.cs)
         // — wires the control box's requested actions into the SAME
@@ -890,6 +898,17 @@ public partial class MainWindow : Window, IOverlayVisibilityController
         DisplaySeparateRadioButton.IsChecked = _settings.DisplayMode == DisplayMode.Separate;
         DisplayIntegratedRadioButton.IsChecked = _settings.DisplayMode == DisplayMode.Integrated;
         _suppressDisplayModeChangeHandler = false;
+
+        _suppressRedBoxHandler = true;
+        RedBoxOutlineCheckBox.IsChecked = _settings.RedBoxOutline;
+        _suppressRedBoxHandler = false;
+    }
+
+    /// <summary>"Red box on wrong fields" checkbox — routes through IntegratedOverlayCoordinator.SetRedBoxOutline (saves immediately, redraws the boxes, syncs the control box's checkbox).</summary>
+    private void OnRedBoxOutlineChanged(object sender, RoutedEventArgs e)
+    {
+        if (_suppressRedBoxHandler) return;
+        _integratedOverlay.SetRedBoxOutline(RedBoxOutlineCheckBox.IsChecked == true);
     }
 
     /// <summary>Reflects the active verification method in the window title and the small badge next to "Rx Verify" (MethodBadgeText) — called on startup and every ApplyMethodChangeAsync.</summary>

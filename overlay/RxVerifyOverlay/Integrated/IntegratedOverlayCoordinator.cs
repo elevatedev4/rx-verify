@@ -400,10 +400,36 @@ public sealed class IntegratedOverlayCoordinator
         Tick();
     }
 
+    /// <summary>
+    /// "Red box on wrong fields" option (OverlaySettings.RedBoxOutline).
+    /// Single entry point for both the control box's checkbox and
+    /// MainWindow's: persists immediately (same try/catch posture as
+    /// SetDisplayMode — a save failure must never crash a click), syncs both
+    /// checkboxes, then Tick()s so the boxes redraw right away from the
+    /// already-read verdicts (UpdateBoxes rebuilds from the view model and
+    /// reads the setting) instead of waiting for the next poll.
+    /// </summary>
+    public void SetRedBoxOutline(bool enabled)
+    {
+        try
+        {
+            _settings.RedBoxOutline = enabled;
+            _settings.Save();
+            SyncToggles();
+        }
+        catch (Exception)
+        {
+            // Best-effort only — the pharmacist can click again.
+        }
+
+        Tick();
+    }
+
     /// <summary>Pushes current settings into the control box's toggles (if it exists yet) without re-raising its *Requested events, then raises ToggleStateChanged so MainWindow can do the same for its own radio buttons — call after any settings mutation, regardless of which toggle's UI originated it.</summary>
     public void SyncToggles()
     {
         _controlBox?.SetToggleState(_settings.Method, _settings.DisplayMode);
+        _controlBox?.SetRedBoxOutlineState(_settings.RedBoxOutline);
         // Plain bool read straight from settings — see
         // OrderAssistToggleRequested's doc for why this is the only
         // OrderAssist-related state this class ever touches.
@@ -1016,6 +1042,7 @@ public sealed class IntegratedOverlayCoordinator
         if (_recordStepsTooltip is not null) _controlBox.SetRecordStepsState(_recordStepsText, _recordStepsTooltip);
         _controlBox.MethodChangeRequested += (_, method) => MethodToggleRequested?.Invoke(this, method);
         _controlBox.DisplayModeChangeRequested += (_, mode) => SetDisplayMode(mode);
+        _controlBox.RedBoxOutlineChangeRequested += (_, on) => SetRedBoxOutline(on);
         _controlBox.CopyLogsNoHipaaRequested += (_, button) => CopyLogsNoHipaaRequested?.Invoke(this, button);
         _controlBox.OpenSeparateWindowRequested += (_, _) => ShowSeparateWindowRequested?.Invoke(this, EventArgs.Empty);
         _controlBox.RefreshRequested += (_, _) => RefreshRequested?.Invoke(this, EventArgs.Empty);
@@ -1197,7 +1224,7 @@ public sealed class IntegratedOverlayCoordinator
                     RefillsOcrRegionWords: r.FieldKey == "refills" ? _viewModel.RefillsOcrRegionWords : null)))
             .ToList();
 
-        boxesWindow.SetBoxes(boxes, bounds.Location, scale, scale, reportingEnabled);
+        boxesWindow.SetBoxes(boxes, bounds.Location, scale, scale, reportingEnabled, _settings.RedBoxOutline);
     }
 
     private static double DpiScaleFor(IntPtr windowHandle)

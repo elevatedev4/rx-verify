@@ -70,6 +70,18 @@ public sealed class OverlaySettings
     public DisplayMode DisplayMode { get; set; } = DisplayMode.Integrated;
 
     /// <summary>
+    /// Integrated view only. False (the default, and what an old
+    /// settings.json without this key loads as) keeps today's look: every
+    /// verdict is a left-edge bar. True draws a red rectangle OUTLINE around
+    /// the entered field for every wrong/check-it verdict (red and yellow)
+    /// instead of the red left bar; green bars are unchanged. Changed from
+    /// the "Red box on wrong fields" checkbox (control box popup and
+    /// MainWindow) via IntegratedOverlayCoordinator.SetRedBoxOutline, which
+    /// saves immediately. See Integrated/VerdictRenderPlan.cs.
+    /// </summary>
+    public bool RedBoxOutline { get; set; }
+
+    /// <summary>
     /// Full path to rx-verify's compiled CLI entrypoint, e.g.
     /// "C:\Users\will\claude\rx-verify\dist\cli.js". See rx-verify's
     /// README + this app's README "Configuration" for how to build it.

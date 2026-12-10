@@ -80,6 +80,9 @@ public sealed partial class ControlBoxWindow : Window
     private bool _suppressToggleHandlers;
     private bool _suppressHideOverlayHandler;
 
+    /// <summary>Same suppression pattern, for the "Red box on wrong fields" checkbox — see SetRedBoxOutlineState.</summary>
+    private bool _suppressRedBoxHandler;
+
     /// <summary>Same suppression pattern as _suppressHideOverlayHandler, for the Mode dropdown — see SetOrderAssistState.</summary>
     private bool _suppressOrderAssistHandler;
 
@@ -440,6 +443,29 @@ public sealed partial class ControlBoxWindow : Window
         if (_suppressToggleHandlers) return;
         var mode = DisplayIntegratedRadioButton.IsChecked == true ? DisplayMode.Integrated : DisplayMode.Separate;
         DisplayModeChangeRequested?.Invoke(this, mode);
+    }
+
+    /// <summary>Raised with the NEW state of the "Red box on wrong fields" checkbox on a real click only (never from SetRedBoxOutlineState's programmatic sync).</summary>
+    public event EventHandler<bool>? RedBoxOutlineChangeRequested;
+
+    /// <summary>Reflects OverlaySettings.RedBoxOutline in the checkbox without re-raising RedBoxOutlineChangeRequested.</summary>
+    public void SetRedBoxOutlineState(bool enabled)
+    {
+        _suppressRedBoxHandler = true;
+        try
+        {
+            RedBoxOutlineCheckBox.IsChecked = enabled;
+        }
+        finally
+        {
+            _suppressRedBoxHandler = false;
+        }
+    }
+
+    private void OnRedBoxOutlineToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressRedBoxHandler) return;
+        RedBoxOutlineChangeRequested?.Invoke(this, RedBoxOutlineCheckBox.IsChecked == true);
     }
 
     private void OnCopyLogsNoHipaaClick(object sender, RoutedEventArgs e) => CopyLogsNoHipaaRequested?.Invoke(this, (Button)sender);

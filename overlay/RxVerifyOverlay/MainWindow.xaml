@@ -243,6 +243,10 @@
                                  Foreground="#FFCCCCCC" FontSize="9" VerticalAlignment="Center" Checked="OnDisplayModeChanged" />
                 </StackPanel>
             </Border>
+            <!-- Red-box option (OverlaySettings.RedBoxOutline); kept in sync with the control box popup's identical checkbox via IntegratedOverlayCoordinator.SetRedBoxOutline / SyncOwnToggles. -->
+            <CheckBox x:Name="RedBoxOutlineCheckBox" Content="Red box on wrong fields" Foreground="#FFCCCCCC" FontSize="9"
+                      VerticalAlignment="Center" Margin="6,0,0,0" Checked="OnRedBoxOutlineChanged" Unchecked="OnRedBoxOutlineChanged"
+                      ToolTip="Draw a red box around fields that don't match (instead of a red bar on the left side) in the Integrated view" />
         </StackPanel>
 
         <!--
