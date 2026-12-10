@@ -340,7 +340,8 @@ public sealed partial class IntegratedBoxesWindow : Window
     /// </summary>
     /// <param name="boxes">One entry per field with a resolved on-screen rect this tick — see IntegratedOverlayCoordinator.UpdateBoxes. <c>Field</c> carries the per-field metadata the hover popup and "Report error…" affordance need (Integrated/VerdictFieldInfo.cs); it is intentionally attached PER FIELD, not per merged bar (see the class doc's HOVER/RIGHT-CLICK section) — a single merged bar can visually span several stacked fields, and the popup must describe whichever ONE field the cursor is actually over.</param>
     /// <param name="reportingEnabled">OverlaySettings.RxVerifyReportKey is non-empty — see that property's doc. 2026-08-18: no longer gates whether a right-click turns into a ReportErrorRequested at all (it always does); threaded through to ReportErrorRequestInfo.ReportingEnabled instead, so the dialog can disable Submit and show a "not set up" note rather than the click doing nothing.</param>
-    public void SetBoxes(IReadOnlyList<(System.Drawing.Rectangle PhysicalRect, bool IsGreen, VerdictFieldInfo Field)> boxes, System.Drawing.Point windowOriginPhysical, double dpiScaleX, double dpiScaleY, bool reportingEnabled)
+    /// <param name="redBoxOutline">OverlaySettings.RedBoxOutline — true draws every non-green verdict as a red rectangle outline instead of a left bar (see VerdictRenderPlan). False (default) is the unchanged bar rendering.</param>
+    public void SetBoxes(IReadOnlyList<(System.Drawing.Rectangle PhysicalRect, bool IsGreen, VerdictFieldInfo Field)> boxes, System.Drawing.Point windowOriginPhysical, double dpiScaleX, double dpiScaleY, bool reportingEnabled, bool redBoxOutline = false)
     {
         BoxCanvas.Children.Clear();
         _hotspots.Clear();
@@ -357,28 +358,52 @@ public sealed partial class IntegratedBoxesWindow : Window
         var flush = BoxLayoutAdjuster.SnapFlushAdjacentEdges(padded);
         var adjusted = BoxLayoutAdjuster.AlignColumnLeftEdges(flush);
 
-        var greenRects = new List<DipRect>();
-        var redRects = new List<DipRect>();
+        // Which rects become bars vs. red outlines (OverlaySettings.
+        // RedBoxOutline) and each field's hotspot rect are decided by the
+        // pure VerdictRenderPlan. With the option off this is exactly the
+        // previous per-color DeriveMergedBarRects + per-field
+        // DeriveBarRect hotspot. Hotspots stay one per field (same index
+        // as boxes), NOT per merged bar — see AddHotspot and the class
+        // doc's HOVER section.
+        var plan = VerdictRenderPlan.Build(adjusted, boxes.Select(b => b.IsGreen).ToList(), redBoxOutline);
+
         for (var i = 0; i < boxes.Count; i++)
         {
-            (boxes[i].IsGreen ? greenRects : redRects).Add(adjusted[i]);
-
-            // HOVER/RIGHT-CLICK AFFORDANCE: derived from this ONE field's
-            // own adjusted rect (VerdictBarGeometry.DeriveBarRect), NOT
-            // the merged multi-field bar it may end up visually part of
-            // below — see AddHotspot and the class doc's HOVER section.
-            AddHotspot(VerdictBarGeometry.DeriveBarRect(adjusted[i]), boxes[i].Field);
+            AddHotspot(plan.Hotspots[i], boxes[i].Field);
         }
 
-        foreach (var bar in VerdictBarGeometry.DeriveMergedBarRects(greenRects))
+        foreach (var bar in plan.GreenBars)
         {
             AddBar(bar, GreenBrush);
         }
 
-        foreach (var bar in VerdictBarGeometry.DeriveMergedBarRects(redRects))
+        foreach (var bar in plan.RedBars)
         {
             AddBar(bar, RedBrush);
         }
+
+        foreach (var outline in plan.RedOutlines)
+        {
+            AddOutline(outline, RedBrush);
+        }
+    }
+
+    /// <summary>Red-box option: a rectangle OUTLINE (same construction as the pre-a133eda AddRedBorder — BorderBrush + 3 DIP thickness, square corners, transparent middle) sized to <paramref name="dip"/>. IsHitTestVisible=false so it never intercepts clicks; the window itself stays WS_EX_TRANSPARENT regardless.</summary>
+    private void AddOutline(DipRect dip, SolidColorBrush brush)
+    {
+        var outline = new Border
+        {
+            BorderBrush = brush,
+            BorderThickness = new Thickness(VerdictRenderPlan.OutlineThicknessDip),
+            Background = Brushes.Transparent,
+            Width = Math.Max(0, dip.Width),
+            Height = Math.Max(0, dip.Height),
+            IsHitTestVisible = false
+        };
+
+        Canvas.SetLeft(outline, dip.X);
+        Canvas.SetTop(outline, dip.Y);
+        BoxCanvas.Children.Add(outline);
     }
 
     /// <summary>ROUND 7: a solid left-edge bar for EITHER color — this element IS the colored bar itself, so it's a solid Background fill (no BorderBrush/Thickness at all), sized/positioned exactly to <paramref name="dip"/> (already the merged bar geometry from VerdictBarGeometry). IsHitTestVisible=false — purely visual; AddHotspot's own elements are what carry the click-through carve-out and Cursor-changing affordance.</summary>

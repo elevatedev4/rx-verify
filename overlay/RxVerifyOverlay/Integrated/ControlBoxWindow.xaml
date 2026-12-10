@@ -337,6 +337,16 @@
                             </StackPanel>
                         </Border>
                     </StackPanel>
+                    <!--
+                        Red-box option (OverlaySettings.RedBoxOutline, default
+                        off): wrong/check-it fields get a red rectangle around
+                        the entered field instead of the left-edge bar. Saved
+                        immediately and redrawn right away via
+                        IntegratedOverlayCoordinator.SetRedBoxOutline; kept in
+                        sync with MainWindow's identical checkbox through
+                        SetRedBoxOutlineState (code-behind).
+                    -->
+                    <CheckBox x:Name="RedBoxOutlineCheckBox" Content="Red box on wrong fields" Margin="0,0,0,6" Checked="OnRedBoxOutlineToggled" Unchecked="OnRedBoxOutlineToggled" ToolTip="Draw a red box around fields that don't match (instead of a red bar on the left side)" />
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                         <!--
                             Item 2: hides the verdict BOXES layer only (this
