@@ -51,9 +51,15 @@ export interface DateParseOptions {
   pastOnly?: boolean;
   /** Reference year for pastOnly windowing; defaults to the current year. */
   referenceYear?: number;
+  /**
+   * Every 2-digit year means 2000-2099 (no 1900s pivot). For dates that
+   * are always current or in the future, e.g. a prescription's Expire.
+   */
+  twoDigitYearIs2000s?: boolean;
 }
 
 function windowYear(twoDigit: number, opts?: DateParseOptions): number {
+  if (opts?.twoDigitYearIs2000s) return 2000 + twoDigit;
   let year = twoDigit <= 49 ? 2000 + twoDigit : 1900 + twoDigit;
   if (opts?.pastOnly) {
     const refYear = opts.referenceYear ?? new Date().getFullYear();
@@ -271,7 +277,8 @@ function subtractDaysIso(iso: string, days: number): string {
  */
 export function calculateC2WrittenFromExpire(expireRaw: string | null | undefined): string | null {
   if (!expireRaw || !expireRaw.trim()) return null;
-  const expireIso = parseDate(expireRaw);
+  // An Expire date is never in the 1900s: "2/2/70" is 2070, not 1970.
+  const expireIso = parseDate(expireRaw, { twoDigitYearIs2000s: true });
   if (!expireIso) return null;
   return subtractDaysIso(expireIso, C2_VALIDITY_DAYS);
 }

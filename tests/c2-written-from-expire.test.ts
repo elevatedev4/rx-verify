@@ -9,7 +9,7 @@ import { extractAvailableDateFromText } from '../src/normalize/available-date.js
 import { verify, isScheduleII, type VerifyOptions } from '../src/engine/index.js';
 import { FixtureProvider, type DrugEquivalenceEvidence } from '../src/drug/index.js';
 import { parseEscriptOcr, type OcrWord } from '../src/ocr/parseEscriptOcr.js';
-import { CatalogDataProvider } from '../src/drug/catalog.js';
+import { CatalogDataProvider, catalogNameIndexKeys, resolveDeaScheduleByName } from '../src/drug/catalog.js';
 
 /**
  * SYNTHETIC DATA ONLY. Drug names/NDCs below are invented; no real
@@ -42,6 +42,19 @@ function verdictOf(result: ReturnType<typeof verify>, field: string) {
   if (!v) throw new Error(`no verdict for ${field}`);
   return v;
 }
+
+describe('calculateC2WrittenFromExpire: Expire 2-digit years are always 2000-2099', () => {
+  it('maps 2-digit years above the usual 49 pivot into the 2000s, not the 1900s', () => {
+    expect(calculateC2WrittenFromExpire('2/2/70')).toBe('2069-11-04');
+    expect(calculateC2WrittenFromExpire('2/2/99')).toBe('2098-11-04');
+    expect(calculateC2WrittenFromExpire('2/2/27')).toBe('2026-11-04');
+    expect(calculateC2WrittenFromExpire('2/2/00')).toBe('1999-11-04'); // Expire 2000-02-02 minus 90 days
+  });
+
+  it('a four-digit Expire year is unchanged', () => {
+    expect(calculateC2WrittenFromExpire('2/2/2027')).toBe('2026-11-04');
+  });
+});
 
 describe('calculateC2WrittenFromExpire (written = Expire - 90 days)', () => {
   it("Will's example: Expire 2/2/27 -> written 11/4/26", () => {
@@ -165,6 +178,28 @@ describe('extractAvailableDateFromText', () => {
     expect(extractAvailableDateFromText('Do not fill after 11/30/26')).toBeUndefined();
   });
 
+  it('"available" without a fill-related phrase is NOT an available-for-fill date', () => {
+    expect(extractAvailableDateFromText('Patient not available 11/30/26')).toBeUndefined();
+    expect(extractAvailableDateFromText('Patient not available: 11/30/26')).toBeUndefined();
+    expect(extractAvailableDateFromText("Patient isn't available 11/30/26")).toBeUndefined();
+    expect(extractAvailableDateFromText('Prescriber available 11/30/26 for questions')).toBeUndefined();
+    expect(extractAvailableDateFromText('Call back, available on 11/30/26')).toBeUndefined();
+  });
+
+  it('a label-style or fill-qualified "Available" still counts, also after a sentence break', () => {
+    expect(extractAvailableDateFromText('Call patient. Available: 11/30/26')).toBe('11/30/26');
+    expect(extractAvailableDateFromText('Refills as written. Available 11/30/26')).toBe('11/30/26');
+    expect(extractAvailableDateFromText('Rx is available for fill on 11/30/26')).toBe('11/30/26');
+  });
+
+  it('ambiguous or opposite "do not fill" phrases are NOT available dates', () => {
+    expect(extractAvailableDateFromText('Do not fill on 11/30/26')).toBeUndefined();
+    expect(extractAvailableDateFromText('Do not fill 11/30/26')).toBeUndefined();
+    expect(extractAvailableDateFromText('Do not fill on or after 11/30/26')).toBeUndefined();
+    expect(extractAvailableDateFromText('DNF on 11/30/26')).toBeUndefined();
+    expect(extractAvailableDateFromText('Fill on 11/30/26')).toBeUndefined();
+  });
+
   it('returns undefined for empty text, an invalid date or unrelated words', () => {
     expect(extractAvailableDateFromText('')).toBeUndefined();
     expect(extractAvailableDateFromText(undefined)).toBeUndefined();
@@ -184,6 +219,70 @@ describe('CatalogDataProvider.resolveDeaScheduleByName', () => {
   it('is available on the real provider (missing data degrades to null, never throws)', () => {
     const empty = new CatalogDataProvider('/nonexistent/catalog.json.gz');
     expect(empty.resolveDeaScheduleByName('Zylodrine 10mg Tablet')).toBeNull();
+  });
+
+  // Synthetic nameIndex: every leading-prefix key of every description (as the real build does),
+  // so a bare first word reaches plain AND combination products — the exact trap in the real catalog.
+  const DESCRIPTIONS: Array<[string, string, string]> = [
+    ['99999000101', 'codeine sulfate tablet 30mg', '2'],
+    ['99999000201', 'codeine apap tablet 300 30mg', '3'],
+    ['99999000301', 'codeine butalbital aspirin caffeine capsule 30mg', '3'],
+    ['99999000401', 'codeine guaifenesin syrup 10mg', '5'],
+    ['99999000501', 'zylodrine tablet 10mg', '2']
+  ];
+  const ndcIndex = new Map(
+    DESCRIPTIONS.map(([ndc, description, deaSchedule]) => [ndc, { gcn: '1', description, brandGeneric: null, deaSchedule }])
+  );
+  const nameIndex = new Map<string, string[]>();
+  for (const [ndc, description] of DESCRIPTIONS) {
+    for (const key of catalogNameIndexKeys(description)) nameIndex.set(key, [...(nameIndex.get(key) ?? []), ndc]);
+  }
+  const resolve = (name: string) => resolveDeaScheduleByName(name, nameIndex, ndcIndex);
+
+  it('a first-word-only match is NOT accepted when other ingredients follow (combination products)', () => {
+    // Index with ONLY plain codeine: before the fix every one of these was answered "2" by the
+    // leading "codeine" key (the real-catalog failure). Now: unknown.
+    const plainOnly = [DESCRIPTIONS[0] as [string, string, string]];
+    const plainIndex = new Map<string, string[]>();
+    for (const [ndc, description] of plainOnly) {
+      for (const key of catalogNameIndexKeys(description)) plainIndex.set(key, [ndc]);
+    }
+    for (const name of ['codeine apap', 'codeine butalbital aspirin caffeine', 'codeine guaifenesin', 'codeine acetaminophen']) {
+      expect(resolveDeaScheduleByName(name, plainIndex, ndcIndex), name).toBeNull();
+    }
+    expect(resolveDeaScheduleByName('codeine sulfate 30 mg tablet', plainIndex, ndcIndex)).toBe('2');
+  });
+
+  it('combination products present in the index resolve to THEIR OWN schedule, never Schedule II', () => {
+    for (const name of ['codeine apap', 'codeine butalbital aspirin caffeine', 'codeine guaifenesin']) {
+      expect(isScheduleII(resolve(name)), name).toBe(false);
+    }
+  });
+
+  it('a name whose key covers the drug (only strength/form words follow) still resolves', () => {
+    expect(resolve('zylodrine 10 mg tablet')).toBe('2');
+    expect(resolve('Zylodrine Tab 10mg')).toBe('2');
+  });
+
+  it('real catalog: combination codeine names are unknown, single-ingredient C2s resolve to Schedule II', () => {
+    const real = new CatalogDataProvider();
+    for (const combo of ['codeine apap', 'codeine butalbital aspirin caffeine', 'codeine guaifenesin', 'codeine acetaminophen']) {
+      expect(real.resolveDeaScheduleByName(combo), combo).toBeNull();
+    }
+    for (const single of ['oxycodone 10 mg tablet', 'methylphenidate', 'morphine sulfate 15 mg tablet']) {
+      expect(isScheduleII(real.resolveDeaScheduleByName(single)), single).toBe(true);
+    }
+  });
+
+  it('engine: a combination codeine name never triggers the calculation', () => {
+    const catalog = new CatalogDataProvider();
+    const r = verify(
+      { dateWritten: '11/4/26', drug: { name: 'codeine apap' } },
+      { dateWritten: '', expirationDate: '2/2/27', drug: { name: 'codeine apap' } },
+      provider,
+      { evidence: { catalogProvider: catalog } }
+    );
+    expect(verdictOf(r, 'dateWritten').reasonCode).not.toBe('c2_written_from_expire_match');
   });
 });
 
@@ -325,6 +424,30 @@ describe('verify(): available-for-fill date row', () => {
     const v = verdictOf(r, 'availableDate');
     expect(v.status).toBe('yellow');
     expect(v.explanation).toMatch(/none was found on the Rx/);
+  });
+
+  it('written-date control NOT READ (absent/null, e.g. a failed read): never triggers the calculation', () => {
+    const noWritten = { expirationDate: '2/2/27', drug: { name: 'Zylodrine 10mg Tablet' } };
+    for (const entered of [noWritten, { ...noWritten, dateWritten: null }]) {
+      const v = verdictOf(verify(c2, entered, provider, withCatalog), 'dateWritten');
+      expect(v.reasonCode).not.toBe('c2_written_from_expire_match');
+      expect(v.reasonCode).not.toBe('c2_written_from_expire_mismatch');
+    }
+  });
+
+  it('written-date control FOUND and empty ("" or spaces): the calculation runs', () => {
+    for (const blank of ['', '   ']) {
+      const r = verify(c2, { ...enteredC2, dateWritten: blank }, provider, withCatalog);
+      expect(verdictOf(r, 'dateWritten').reasonCode).toBe('c2_written_from_expire_match');
+    }
+  });
+
+  it('non-C2: an empty ("") and an absent written date produce the same verdict as before', () => {
+    const src = { dateWritten: '7/1/2026' };
+    const a = verdictOf(verify(src, { dateWritten: '' }, provider), 'dateWritten');
+    const b = verdictOf(verify(src, {}, provider), 'dateWritten');
+    expect(a.status).toBe(b.status);
+    expect(a.reasonCode).toBe(b.reasonCode);
   });
 
   it('Expire control NOT FOUND (absent/null): no calculation, today\'s written-date behavior', () => {

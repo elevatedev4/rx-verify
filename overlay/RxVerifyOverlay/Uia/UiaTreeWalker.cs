@@ -327,6 +327,62 @@ public sealed class UiaTreeWalker
         }
     }
 
+    /// <summary>
+    /// Same strategy as <see cref="ReadEditOrComboValue"/> but tells "read
+    /// failed" apart from "read fine, nothing there". ReadEditOrComboValue
+    /// swallows every exception into null, so a throwing control looks
+    /// exactly like an empty one; the C2 written-date calculation must only
+    /// run for a control that is genuinely empty. Failed is true only when
+    /// no read of the control succeeded (the ValuePattern did not answer
+    /// and the Name read threw). A ValuePattern that answered with a blank
+    /// value is authoritative: the control is empty.
+    /// </summary>
+    public static (string? Value, bool Failed) ReadEditOrComboValueChecked(AutomationElement element)
+    {
+        var patternAnswered = false;
+        try
+        {
+            if (element.Patterns.Value.IsSupported)
+            {
+                var value = element.Patterns.Value.Pattern.Value.ValueOrDefault;
+                if (!string.IsNullOrWhiteSpace(value)) return (value.Trim(), false);
+                patternAnswered = true;
+            }
+        }
+        catch
+        {
+            // Pattern advertised but threw: fall through to the other reads.
+        }
+
+        try
+        {
+            var innerEdits = element.FindAllDescendants(cf => cf.ByControlType(ControlType.Edit));
+            foreach (var inner in innerEdits)
+            {
+                string? innerName;
+                try { innerName = inner.Name; } catch { continue; }
+                if (!string.IsNullOrWhiteSpace(innerName)) return (innerName.Trim(), false);
+            }
+        }
+        catch
+        {
+            // Stale element mid-redraw: fall through to the Name read.
+        }
+
+        try
+        {
+            var name = element.Name;
+            if (string.IsNullOrWhiteSpace(name)) return (null, false);
+            var trimmed = name.Trim();
+            // Same label-leak guard as ReadEditOrComboValue: a trailing ":" is a static label, not a value.
+            return trimmed.EndsWith(':') ? (null, false) : (trimmed, false);
+        }
+        catch
+        {
+            return (null, !patternAnswered);
+        }
+    }
+
     // ------------------------------------------------------------------
     // CENTER TAB SELECT/RESTORE (so the Escript tab's tree exists in the
     // UIA tree even when the pharmacist is viewing a different tab, e.g.

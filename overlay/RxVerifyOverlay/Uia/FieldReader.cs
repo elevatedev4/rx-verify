@@ -188,12 +188,12 @@ public sealed class FieldReader
                 Phone = ReadText(FieldMap.EnteredPrescriberPhoneId),
                 Address = ParseAddress(ReadText(FieldMap.EnteredPrescriberAddressId))
             },
-            DateWritten = ReadEditOrCombo(FieldMap.EnteredWrittenDateId),
+            DateWritten = ReadEditOrComboKeepingPresence(FieldMap.EnteredWrittenDateId),
             // C2 feature (Will, HQ MSG#2055): PioneerRx's Expire field and
             // its available-for-fill date. The engine calculates the C2
             // written date from Expire (written = Expire - 90 days) when
             // PioneerRx's written date is blank.
-            ExpirationDate = ReadEditOrCombo(FieldMap.EnteredExpirationDateId),
+            ExpirationDate = ReadEditOrComboKeepingPresence(FieldMap.EnteredExpirationDateId),
             AvailableDate = ReadEditOrComboKeepingPresence(FieldMap.EnteredAvailableDateId),
             Drug = new DrugDescriptor
             {
@@ -473,13 +473,44 @@ public sealed class FieldReader
     {
         try
         {
-            // Resolve first: a found element is cached, so the read below reuses it;
-            // a missing one returns here without a second search.
-            if (ResolveElement(automationId) is null) return null;
-            var value = ReadWithRetry(automationId, UiaTreeWalker.ReadEditOrComboValue);
-            return IsBlank(value) ? string.Empty : value;
+            var windowKnown = _windowHandle != IntPtr.Zero;
+            // A control already searched for and not found in this window is not searched again
+            // (a wrong guessed id would otherwise add a full tree search to every read).
+            if (windowKnown && ElementCache.IsKnownMissing(_windowHandle, automationId)) return null;
+
+            var element = ResolveElement(automationId);
+            if (element is null)
+            {
+                if (windowKnown) ElementCache.MarkMissing(_windowHandle, automationId);
+                return null;
+            }
+
+            var (value, failed) = TimedReadChecked(element);
+            // Same retry-on-suspicion rule as ReadWithRetry: a throw, or a blank after this
+            // field has read real data, re-resolves the element once before being trusted.
+            var hadData = windowKnown && ElementCache.HasEverReadNonBlank(_windowHandle, automationId);
+            if (failed || (IsBlank(value) && hadData))
+            {
+                InvalidateCachedField(automationId);
+                element = ResolveElement(automationId);
+                if (element is null) return null;
+                (value, failed) = TimedReadChecked(element);
+            }
+
+            if (!failed && !IsBlank(value) && windowKnown) ElementCache.MarkNonBlank(_windowHandle, automationId);
+            // A failed read is "not read" (null), never "empty": only a control that is found and
+            // genuinely empty may trigger the C2 written-date calculation.
+            return EnteredFieldPresence.Classify(found: true, readFailed: failed, value);
         }
         catch { return null; }
+    }
+
+    private (string? Value, bool Failed) TimedReadChecked(AutomationElement element)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        try { return UiaTreeWalker.ReadEditOrComboValueChecked(element); }
+        catch { return (null, true); }
+        finally { LastReadValueMs += stopwatch.ElapsedMilliseconds; }
     }
 
     private bool? ReadCheckBox(string automationId)

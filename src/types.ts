@@ -119,6 +119,9 @@ export interface PrescriptionRecord {
    * entered), the engine calculates written = Expire - 90 days and
    * compares that with the Rx's written date — see
    * compareCalculatedC2Written (normalize/date.ts) and verify().
+   * "Blank" means FOUND AND EMPTY (""): an absent/null dateWritten (control
+   * not found, or a read that failed) never triggers the calculation.
+   * Two-digit Expire years are always 2000-2099.
    */
   expirationDate?: string;
   /**

@@ -174,8 +174,16 @@ export function resolveDeaScheduleByName(
   nameIndex: Map<string, string[]>,
   ndcIndex: Map<string, CatalogEntry>
 ): string | null {
-  const candidates = resolveCatalogCandidatesByName(rawName, nameIndex, ndcIndex);
-  if (!candidates) return null;
+  const resolved = resolveNameCandidates(rawName, nameIndex, ndcIndex);
+  if (!resolved) return null;
+  // The name path matches on a LEADING key only, so "codeine apap" or
+  // "codeine guaifenesin" would otherwise be answered by the plain
+  // "codeine" entries (Schedule II) although the product named is a
+  // different-schedule combination. Accept only when nothing but strength
+  // / dose-form / salt / release words follows the matched key; any other
+  // leftover word (a second ingredient) means unknown.
+  if (!resolved.leftoverTokens.every(isStrengthOrFormToken)) return null;
+  const { candidates } = resolved;
   const schedules = new Set<string | null>(candidates.map((c) => c.deaSchedule));
   if (schedules.size !== 1) return null;
   const only = [...schedules][0];
@@ -188,26 +196,43 @@ export function resolveDeaScheduleByName(
  * from resolveGcnByName's original body, so GCN resolution behaves
  * identically). Returns null on any miss.
  */
+interface NameCandidates {
+  candidates: CatalogEntry[];
+  /** Tokens of the normalized query NOT covered by the nameIndex key that matched (strength/form words, or extra ingredients). */
+  leftoverTokens: string[];
+}
+
 function resolveCatalogCandidatesByName(
   rawName: string,
   nameIndex: Map<string, string[]>,
   ndcIndex: Map<string, CatalogEntry>
 ): CatalogEntry[] | null {
+  return resolveNameCandidates(rawName, nameIndex, ndcIndex)?.candidates ?? null;
+}
+
+function resolveNameCandidates(
+  rawName: string,
+  nameIndex: Map<string, string[]>,
+  ndcIndex: Map<string, CatalogEntry>
+): NameCandidates | null {
   const normalized = normalizeCatalogText(rawName);
   if (!normalized) return null;
   const tokens = normalized.split(' ').filter(Boolean);
   if (tokens.length === 0) return null;
 
   let candidateNdcs: string[] | undefined;
+  let matchedLen = 0;
   for (let len = Math.min(MAX_CATALOG_NAME_KEY_TOKENS, tokens.length); len >= 1; len--) {
     const key = tokens.slice(0, len).join(' ');
     const hit = nameIndex.get(key);
     if (hit && hit.length > 0) {
       candidateNdcs = hit;
+      matchedLen = len;
       break;
     }
   }
   if (!candidateNdcs) return null;
+  const leftoverTokens = tokens.slice(matchedLen);
 
   let candidates = candidateNdcs
     .map((ndc) => ndcIndex.get(ndc))
@@ -233,7 +258,25 @@ function resolveCatalogCandidatesByName(
     candidates = confirmed;
   }
 
-  return candidates;
+  return { candidates, leftoverTokens };
+}
+
+/**
+ * Words that may trail the matched catalog key without changing WHICH
+ * drug is named: dose forms, units, salts and release qualifiers. Any
+ * OTHER leftover word (e.g. "apap", "butalbital", "guaifenesin") is a
+ * second ingredient the first-word match never looked at.
+ */
+const SCHEDULE_NOISE_TOKENS: ReadonlySet<string> = new Set([
+  'mg', 'mcg', 'ml', 'g', 'gm', 'meq', 'unit', 'units', 'per', 'hr', 'hour',
+  'tablet', 'tablets', 'tab', 'tabs', 'capsule', 'capsules', 'cap', 'caps',
+  'solution', 'syrup', 'suspension', 'patch', 'film', 'oral', 'concentrate', 'powder',
+  'hcl', 'hydrochloride', 'sulfate', 'sodium', 'tartrate', 'bitartrate', 'hydrobromide', 'mesylate',
+  'er', 'xr', 'sr', 'cr', 'la', 'ir', 'dr', 'ec', 'odt', 'xl', 'cd', 'chewable', 'extended', 'release', 'immediate', 'delayed'
+]);
+
+function isStrengthOrFormToken(token: string): boolean {
+  return /\d/.test(token) || SCHEDULE_NOISE_TOKENS.has(token);
 }
 
 export class CatalogDataProvider {

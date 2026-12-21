@@ -38,6 +38,7 @@ public sealed class EnteredFieldElementCache<TElement> where TElement : class
     private bool _hasWindow;
     private readonly Dictionary<string, TElement> _elements = new();
     private readonly HashSet<string> _everNonBlank = new();
+    private readonly HashSet<string> _knownMissing = new();
 
     /// <summary>
     /// True (with <paramref name="element"/> populated) only if an
@@ -57,6 +58,24 @@ public sealed class EnteredFieldElementCache<TElement> where TElement : class
     {
         EnsureWindow(windowHandle);
         _elements[automationId] = element;
+    }
+
+    /// <summary>
+    /// Remembers that a full search for <paramref name="automationId"/> found nothing in THIS
+    /// window, so an id that does not exist (an unconfirmed guess) costs one tree search per
+    /// window instead of one per read. Cleared with everything else when the window changes
+    /// or the cache is invalidated. Used only for the optional date controls.
+    /// </summary>
+    public void MarkMissing(IntPtr windowHandle, string automationId)
+    {
+        EnsureWindow(windowHandle);
+        _knownMissing.Add(automationId);
+    }
+
+    public bool IsKnownMissing(IntPtr windowHandle, string automationId)
+    {
+        EnsureWindow(windowHandle);
+        return _knownMissing.Contains(automationId);
     }
 
     /// <summary>Evicts one field's cached element (e.g. a cached-but-now-stale element that threw on read) without disturbing any other field's cache entry.</summary>
@@ -104,6 +123,7 @@ public sealed class EnteredFieldElementCache<TElement> where TElement : class
         _hasWindow = true;
         _elements.Clear();
         _everNonBlank.Clear();
+        _knownMissing.Clear();
     }
 
     /// <summary>
@@ -129,5 +149,6 @@ public sealed class EnteredFieldElementCache<TElement> where TElement : class
         _hasWindow = false;
         _elements.Clear();
         _everNonBlank.Clear();
+        _knownMissing.Clear();
     }
 }

@@ -234,7 +234,9 @@ export function verify(
   // PioneerRx's written date is blank AND Expire is present AND the drug
   // positively resolves to Schedule II; never when PioneerRx shows a
   // written date, and never for other schedules or an unmatched drug.
-  const enteredWrittenBlank = !entered.dateWritten || !entered.dateWritten.trim();
+  // Blank means the control was FOUND and is empty (""): an absent/null written date is a control that was
+  // not found or could not be read, which never triggers the calculation.
+  const enteredWrittenBlank = typeof entered.dateWritten === 'string' && entered.dateWritten.trim() === '';
   const enteredExpirePresent = !!entered.expirationDate && entered.expirationDate.trim() !== '';
   const isC2 = resolveIsScheduleII(source, entered, options.evidence);
   const useC2Calculation = enteredWrittenBlank && enteredExpirePresent && isC2;
