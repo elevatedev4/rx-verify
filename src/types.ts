@@ -37,7 +37,9 @@ export interface FieldVerdict {
  * "Available" date (see PrescriptionRecord.availableDate below and
  * compareWrittenOrAvailableDate in normalize/date.ts); most scripts never
  * populate it, so most verify() calls simply skip this slot. Every other
- * field above is unconditional. verify()'s own order check tolerates the
+ * field above is unconditional. C2 feature (Will HQ MSG#2055): the slot
+ * is also emitted when the Rx shows an available-for-fill date in its
+ * notes/instructions, or when PioneerRx has one entered. verify()'s own order check tolerates the
  * skip (see engine/index.ts) while still enforcing that whatever IS
  * present appears in this relative order.
  */
@@ -99,9 +101,36 @@ export interface PrescriptionRecord {
    * Available rather than Written. See compareWrittenOrAvailableDate
    * (normalize/date.ts), which folds this into the dateWritten verdict,
    * and FIELD_ORDER's doc above for the conditional 'availableDate'
-   * verdict row. Never meaningfully set on the entered side.
+   * verdict row.
+   *
+   * ENTERED side (C2 feature, Will HQ MSG#2055): PioneerRx's own
+   * available-for-fill date field. Compared with the Rx's available
+   * date (this field on the source, or a date found in `notes`/`sig`
+   * via normalize/available-date.ts) by compareAvailableForFill.
+   * On the entered side, absent/null means the PioneerRx control was NOT
+   * FOUND on screen (no available-date comparison is made); "" means it
+   * was found and is empty (comparison runs; Rx date + empty = yellow).
    */
   availableDate?: string;
+  /**
+   * ENTERED-side only: PioneerRx's "Expire" field (AutomationId
+   * uxExpirationDate). For a Schedule II drug whose written date is
+   * blank in PioneerRx (it hides it once an available-for-fill date is
+   * entered), the engine calculates written = Expire - 90 days and
+   * compares that with the Rx's written date — see
+   * compareCalculatedC2Written (normalize/date.ts) and verify().
+   * "Blank" means FOUND AND EMPTY (""): an absent/null dateWritten (control
+   * not found, or a read that failed) never triggers the calculation.
+   * Two-digit Expire years are always 2000-2099.
+   */
+  expirationDate?: string;
+  /**
+   * SOURCE-side only: the e-script's free-text note(s), when read (OCR
+   * "Note" label, or the structured e-script tree's Note nodes). Only
+   * used to look for an available-for-fill / DNF date
+   * (normalize/available-date.ts); never compared on its own.
+   */
+  notes?: string;
   drug?: DrugDescriptor;
   sig?: string;
   quantity?: string | number;

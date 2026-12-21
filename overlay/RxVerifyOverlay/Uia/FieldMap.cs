@@ -122,8 +122,21 @@ public static class FieldMap
     /// <summary>Edit. Label placeholder "Written:" in both dumps.</summary>
     public const string EnteredWrittenDateId = "uxWrittenDate";
 
-    /// <summary>Edit. Label placeholder "Expire:" in both dumps. Not currently mapped to any PrescriptionRecord field (no expiration field exists on the model).</summary>
+    /// <summary>Edit. Label placeholder "Expire:" in both dumps. Read into PrescriptionRecord.ExpirationDate (C2 feature, Will HQ MSG#2055): the engine calculates a Schedule II written date as Expire - 90 days when PioneerRx's written date is blank.</summary>
     public const string EnteredExpirationDateId = "uxExpirationDate";
+
+    /// <summary>
+    /// PioneerRx's available-for-fill date. NEEDS A LIVE CHECK: this
+    /// AutomationId is a BEST GUESS (following uxWrittenDate /
+    /// uxExpirationDate naming) — it appears in none of the repo's UIA
+    /// dumps, fixtures or docs. Confirm on a live PioneerRx workstation
+    /// ("Dump UIA Tree" on an Rx with an available-for-fill date entered)
+    /// and correct this constant if it differs. While wrong, when the control
+    /// is not found, FieldReader sends AvailableDate = null ("not read") and
+    /// the engine makes NO Available comparison (a found-but-empty control
+    /// sends "" and DOES compare). Diagnose lists this id and whether it was found.
+    /// </summary>
+    public const string EnteredAvailableDateId = "uxAvailableDate";
 
     // ------------------------------------------------------------------
     // SOURCE (Escript tab UIA Tree, AutomationId ux10Dot6Escript) —
@@ -334,6 +347,7 @@ public static class FieldMap
         ["prescriberPhone"] = EnteredPrescriberPhoneId,
         ["prescriberAddress"] = EnteredPrescriberAddressId,
         ["dateWritten"] = EnteredWrittenDateId,
+        ["availableDate"] = EnteredAvailableDateId,
         ["quantity"] = EnteredQuantityId,
         ["refills"] = EnteredRefillsId,
         ["daw"] = EnteredDawId,

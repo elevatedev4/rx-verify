@@ -148,4 +148,28 @@ public class EnteredFieldElementCacheTests
 
         Assert.False(cache.HasEverReadNonBlank(HandleB, FieldA));
     }
+
+    [Fact]
+    public void AControlMarkedMissingIsRememberedForThatWindowOnly()
+    {
+        var cache = new EnteredFieldElementCache<DummyElement>();
+        Assert.False(cache.IsKnownMissing(HandleA, FieldA));
+
+        cache.MarkMissing(HandleA, FieldA);
+
+        Assert.True(cache.IsKnownMissing(HandleA, FieldA));
+        Assert.False(cache.IsKnownMissing(HandleA, FieldB)); // another field is untouched
+        Assert.False(cache.IsKnownMissing(HandleB, FieldA)); // a different window starts over
+    }
+
+    [Fact]
+    public void InvalidateForgetsKnownMissingControls()
+    {
+        var cache = new EnteredFieldElementCache<DummyElement>();
+        cache.MarkMissing(HandleA, FieldA);
+
+        cache.Invalidate();
+
+        Assert.False(cache.IsKnownMissing(HandleA, FieldA));
+    }
 }

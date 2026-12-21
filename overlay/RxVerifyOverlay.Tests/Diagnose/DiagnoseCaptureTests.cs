@@ -237,6 +237,111 @@ public class DiagnoseCaptureTests
         Assert.DoesNotContain(result.Lines, l => l.StartsWith("TREE", StringComparison.Ordinal));
     }
 
+    private static FakeNode DateControlRoot(FakeSource src, params string[] ids)
+    {
+        var root = new FakeNode { ControlType = "Window", AutomationId = "MainForm" };
+        src.Windows[0x2A0].Uia = root;
+        foreach (var id in ids)
+            root.Add(new FakeNode { ControlType = "Edit", AutomationId = id, Name = Fakes.FakeDob, Value = Fakes.FakeDob });
+        return root;
+    }
+
+    [Fact]
+    public void DateControlSummaryReportsWhichExpectedIdsWereFound()
+    {
+        var src = FakeSource.Build();
+        DateControlRoot(src, "uxWrittenDate", "uxExpirationDate");
+
+        var result = Capture(src);
+
+        Assert.Contains(result.Lines, l =>
+            l.StartsWith("DATE CONTROLS", StringComparison.Ordinal) &&
+            l.Contains("uxWrittenDate=found") &&
+            l.Contains("uxExpirationDate=found") &&
+            l.Contains("uxAvailableDate=NOT FOUND"));
+    }
+
+    [Fact]
+    public void DateControlSummaryMarksAllThreeFoundWhenPresent()
+    {
+        var src = FakeSource.Build();
+        DateControlRoot(src, "uxWrittenDate", "uxExpirationDate", "uxAvailableDate");
+
+        var summary = Capture(src).Lines.Single(l => l.StartsWith("DATE CONTROLS", StringComparison.Ordinal));
+
+        Assert.Contains("uxAvailableDate=found", summary);
+        Assert.DoesNotContain("NOT FOUND", summary);
+    }
+
+    [Fact]
+    public void DateLikeIdsListsTheRealIdWhenTheGuessIsWrong()
+    {
+        var src = FakeSource.Build();
+        DateControlRoot(src, "uxExpirationDate", "uxFillAvailableDate", "txtOther");
+
+        var result = Capture(src);
+        var ids = result.Lines.Single(l => l.StartsWith("DATE-LIKE IDS:", StringComparison.Ordinal));
+
+        Assert.Contains("uxFillAvailableDate", ids);
+        Assert.Contains("uxExpirationDate", ids);
+        Assert.DoesNotContain("txtOther", ids);
+        Assert.Contains(result.Lines, l => l.StartsWith("DATE CONTROLS", StringComparison.Ordinal) && l.Contains("uxAvailableDate=NOT FOUND"));
+    }
+
+    [Fact]
+    public void DateControlSummaryCarriesIdsOnlyAndSitsAheadOfTheTrees()
+    {
+        var src = FakeSource.Build();
+        // Hostile ids are hidden by the sanitizer, so they can never reach the date-like list.
+        DateControlRoot(src, "uxWrittenDate", Fakes.FakeDob + " date", "date " + Fakes.FakeName);
+
+        var result = Capture(src);
+        var summary = result.Lines.Where(l => l.StartsWith("DATE", StringComparison.Ordinal)).ToList();
+
+        Assert.Equal(2, summary.Count);
+        Fakes.AssertNoLeak(string.Join("\n", summary), "date control summary");
+        Assert.DoesNotContain("<hidden", summary[1]);
+        var lines = result.Lines.ToList();
+        Assert.True(lines.IndexOf(summary[0]) < lines.FindIndex(l => l.StartsWith("TREE", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void DateControlSummaryIsStillPresentWhenNothingIsWalked()
+    {
+        var src = FakeSource.Build();
+        src.Processes[FakeSource.PioneerPid] = "notepad";
+
+        var result = Capture(src);
+
+        Assert.Contains(result.Lines, l => l.StartsWith("DATE CONTROLS", StringComparison.Ordinal) && l.Contains("uxExpirationDate=NOT FOUND"));
+        Assert.Contains("DATE-LIKE IDS: (none)", result.Lines);
+        Assert.Contains("NDC CONTROLS (AutomationIds only): none found", result.Lines);
+    }
+
+    [Fact]
+    public void NdcControlLineSaysNoneFoundWhenThePanelHasNoNdcLikeId()
+    {
+        var src = FakeSource.Build();
+        DateControlRoot(src, "uxWrittenDate", "txtOther");
+
+        Assert.Contains("NDC CONTROLS (AutomationIds only): none found", Capture(src).Lines);
+    }
+
+    [Fact]
+    public void NdcControlLineListsNdcLikeIdsAndNothingElse()
+    {
+        var src = FakeSource.Build();
+        DateControlRoot(src, "uxWrittenDate", "uxNdc", "uxDispensedNdcUpc", "txtOther", Fakes.FakeDob + " ndc");
+
+        var result = Capture(src);
+        var line = result.Lines.Single(l => l.StartsWith("NDC CONTROLS", StringComparison.Ordinal));
+
+        Assert.Equal("NDC CONTROLS (AutomationIds only): found uxDispensedNdcUpc uxNdc", line);
+        Fakes.AssertNoLeak(line, "ndc control line");
+        var lines = result.Lines.ToList();
+        Assert.True(lines.IndexOf(line) < lines.FindIndex(l => l.StartsWith("TREE", StringComparison.Ordinal)));
+    }
+
     private sealed class ThrowingNode : IDiagnoseUiaNode
     {
         public string? ControlType => throw new InvalidOperationException("boom");

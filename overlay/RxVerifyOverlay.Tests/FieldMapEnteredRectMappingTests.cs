@@ -47,6 +47,7 @@ public class FieldMapEnteredRectMappingTests
     [InlineData("prescriberPhone", FieldMap.EnteredPrescriberPhoneId)]
     [InlineData("prescriberAddress", FieldMap.EnteredPrescriberAddressId)]
     [InlineData("dateWritten", FieldMap.EnteredWrittenDateId)]
+    [InlineData("availableDate", FieldMap.EnteredAvailableDateId)]
     [InlineData("quantity", FieldMap.EnteredQuantityId)]
     [InlineData("refills", FieldMap.EnteredRefillsId)]
     [InlineData("daw", FieldMap.EnteredDawId)]

@@ -51,9 +51,15 @@ export interface DateParseOptions {
   pastOnly?: boolean;
   /** Reference year for pastOnly windowing; defaults to the current year. */
   referenceYear?: number;
+  /**
+   * Every 2-digit year means 2000-2099 (no 1900s pivot). For dates that
+   * are always current or in the future, e.g. a prescription's Expire.
+   */
+  twoDigitYearIs2000s?: boolean;
 }
 
 function windowYear(twoDigit: number, opts?: DateParseOptions): number {
+  if (opts?.twoDigitYearIs2000s) return 2000 + twoDigit;
   let year = twoDigit <= 49 ? 2000 + twoDigit : 1900 + twoDigit;
   if (opts?.pastOnly) {
     const refYear = opts.referenceYear ?? new Date().getFullYear();
@@ -235,5 +241,149 @@ export function compareWrittenOrAvailableDate(
     status: 'red',
     reasonCode: 'date_mismatch',
     explanation: `Entered date matches neither the source's Written date nor its Available date.`
+  };
+}
+
+// ---------------------------------------------------------------------
+// C2 written date, calculated from PioneerRx's "Expire" field
+// (Will, HQ MSG#2055, 2026-12-21).
+//
+// For a Schedule II prescription whose Available-for-fill date has been
+// entered, PioneerRx does not show the Written date, but it still shows
+// Expire. A C2 is good for 90 days — Will's own example: written 11/4/26
+// expires 2/2/27, which is exactly 90 days (a calendar 3 months would be
+// 2/4/27). So written = Expire - 90 days.
+// ---------------------------------------------------------------------
+
+/** How long a Schedule II prescription is good for, in days. */
+export const C2_VALIDITY_DAYS = 90;
+
+/** ISO "YYYY-MM-DD" -> "M/D/YYYY" (no zero padding), for explanations. */
+function isoToUs(iso: string): string {
+  const [y, m, d] = iso.split('-');
+  return `${Number(m)}/${Number(d)}/${y}`;
+}
+
+/** Subtracts whole calendar days from an ISO date (UTC arithmetic, so DST and leap years never skew it). */
+function subtractDaysIso(iso: string, days: number): string {
+  const [y, m, d] = iso.split('-').map(Number) as [number, number, number];
+  const t = new Date(Date.UTC(y, m - 1, d) - days * 86_400_000);
+  return `${t.getUTCFullYear()}-${pad2(t.getUTCMonth() + 1)}-${pad2(t.getUTCDate())}`;
+}
+
+/**
+ * Written date implied by a C2 Expire date: Expire - 90 days, as ISO
+ * "YYYY-MM-DD". Null when Expire is blank or can't be parsed.
+ */
+export function calculateC2WrittenFromExpire(expireRaw: string | null | undefined): string | null {
+  if (!expireRaw || !expireRaw.trim()) return null;
+  // An Expire date is never in the 1900s: "2/2/70" is 2070, not 1970.
+  const expireIso = parseDate(expireRaw, { twoDigitYearIs2000s: true });
+  if (!expireIso) return null;
+  return subtractDaysIso(expireIso, C2_VALIDITY_DAYS);
+}
+
+/**
+ * Compares the Rx's written date against the written date calculated
+ * from PioneerRx's Expire field (see calculateC2WrittenFromExpire). The
+ * caller (engine) is responsible for only using this when PioneerRx's
+ * written date is blank, Expire is present and the drug is Schedule II.
+ */
+export function compareCalculatedC2Written(
+  sourceWritten: string | null | undefined,
+  expireRaw: string | null | undefined
+): DateCompareResult {
+  const calculated = calculateC2WrittenFromExpire(expireRaw);
+  if (!calculated) {
+    return {
+      status: 'yellow',
+      reasonCode: 'unparseable_date',
+      explanation: `Could not parse PioneerRx's Expire date ("${expireRaw}") to calculate the written date; needs human review.`
+    };
+  }
+  const expireIso = parseDate(expireRaw as string) as string;
+  const calcText = `${isoToUs(calculated)} (Expire ${isoToUs(expireIso)} minus ${C2_VALIDITY_DAYS} days)`;
+
+  if (!sourceWritten || !sourceWritten.trim()) {
+    return {
+      status: 'yellow',
+      reasonCode: 'not_provided',
+      explanation: `Source e-prescription did not provide a written date; PioneerRx's written date is blank, calculated written date from Expire is ${calcText}.`
+    };
+  }
+  const sourceIso = parseDate(sourceWritten);
+  if (!sourceIso) {
+    return {
+      status: 'yellow',
+      reasonCode: 'unparseable_date',
+      explanation: `Could not confidently parse the Rx written date ("${sourceWritten}") to compare with the calculated written date ${calcText}; needs human review.`
+    };
+  }
+  if (sourceIso === calculated) {
+    return {
+      status: 'green',
+      reasonCode: 'c2_written_from_expire_match',
+      explanation: `PioneerRx's written date is blank (Available date entered); the written date was calculated from Expire for this C2: ${calcText}, and it matches the Rx written date ${isoToUs(sourceIso)}.`
+    };
+  }
+  return {
+    status: 'red',
+    reasonCode: 'c2_written_from_expire_mismatch',
+    explanation: `PioneerRx's written date is blank; calculated written date from Expire for this C2 is ${calcText}, but the Rx written date is ${isoToUs(sourceIso)}.`
+  };
+}
+
+/**
+ * Compares the Rx's available-for-fill date (Available label, notes or
+ * instructions) with the available-for-fill date entered in PioneerRx.
+ * Match = green, mismatch = red, one side missing = yellow.
+ */
+export function compareAvailableForFill(
+  sourceAvailable: string | null | undefined,
+  enteredAvailable: string | null | undefined
+): DateCompareResult {
+  const sourceEmpty = !sourceAvailable || !sourceAvailable.trim();
+  const enteredEmpty = !enteredAvailable || !enteredAvailable.trim();
+  if (sourceEmpty && enteredEmpty) {
+    return {
+      status: 'yellow',
+      reasonCode: 'not_provided',
+      explanation: 'Neither the Rx nor PioneerRx shows an available-for-fill date.'
+    };
+  }
+  if (enteredEmpty) {
+    return {
+      status: 'yellow',
+      reasonCode: 'available_not_entered',
+      explanation: `The Rx shows an available-for-fill date (${sourceAvailable}) but none is entered in PioneerRx.`
+    };
+  }
+  if (sourceEmpty) {
+    return {
+      status: 'yellow',
+      reasonCode: 'available_not_on_rx',
+      explanation: `PioneerRx has an available-for-fill date (${enteredAvailable}) but none was found on the Rx (Available label, notes or instructions).`
+    };
+  }
+  const a = parseDate(sourceAvailable as string);
+  const b = parseDate(enteredAvailable as string);
+  if (!a || !b) {
+    return {
+      status: 'yellow',
+      reasonCode: 'unparseable_date',
+      explanation: `Could not confidently parse one or both available-for-fill dates ("${sourceAvailable}" / "${enteredAvailable}"); needs human review.`
+    };
+  }
+  if (a === b) {
+    return {
+      status: 'green',
+      reasonCode: 'available_match',
+      explanation: 'The available-for-fill date on the Rx matches the one entered in PioneerRx.'
+    };
+  }
+  return {
+    status: 'red',
+    reasonCode: 'available_mismatch',
+    explanation: `Rx available-for-fill date ${isoToUs(a)} does not match PioneerRx's ${isoToUs(b)}.`
   };
 }

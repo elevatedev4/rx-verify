@@ -23,6 +23,9 @@ import {
   extractReleaseQualifier
 } from './index.js';
 import type { CatalogData, CatalogEntry } from './catalog-data-format.js';
+import { resolveDeaScheduleByIngredientSet } from './ingredient-set.js';
+
+export { resolveDeaScheduleByIngredientSet } from './ingredient-set.js';
 
 export type { CatalogEntry } from './catalog-data-format.js';
 
@@ -149,21 +152,90 @@ export function resolveGcnByName(
   nameIndex: Map<string, string[]>,
   ndcIndex: Map<string, CatalogEntry>
 ): string | null {
+  const candidates = resolveCatalogCandidatesByName(rawName, nameIndex, ndcIndex);
+  if (!candidates) return null;
+
+  const distinctGcns = new Set(
+    candidates.map((c) => c.gcn).filter((g): g is string => typeof g === 'string' && g.length > 0)
+  );
+  if (distinctGcns.size !== 1) return null; // ambiguous (or no candidate had a GCN) -> miss, never a guess
+
+  return [...distinctGcns][0] as string;
+}
+
+/**
+ * Resolve a free-text drug name to the DEA schedule shared by EVERY
+ * catalog candidate it narrows to (same candidate narrowing as
+ * resolveGcnByName — see resolveCatalogCandidatesByName), or null when
+ * there are no candidates, any candidate lacks a schedule, or the
+ * candidates disagree. Conservative on purpose: its only consumer
+ * (engine C2 written-date calculation) must never treat a drug as
+ * Schedule II on a guess.
+ */
+export function resolveDeaScheduleByName(
+  rawName: string,
+  nameIndex: Map<string, string[]>,
+  ndcIndex: Map<string, CatalogEntry>
+): string | null {
+  const resolved = resolveNameCandidates(rawName, nameIndex, ndcIndex);
+  if (!resolved) return null;
+  // The name path matches on a LEADING key only, so "codeine apap" or
+  // "codeine guaifenesin" would otherwise be answered by the plain
+  // "codeine" entries (Schedule II) although the product named is a
+  // different-schedule combination. Accept only when nothing but strength
+  // / dose-form / salt / release words follows the matched key; any other
+  // leftover word (a second ingredient) means unknown.
+  if (!resolved.leftoverTokens.every(isStrengthOrFormToken)) return null;
+  const { candidates } = resolved;
+  const schedules = new Set<string | null>(candidates.map((c) => c.deaSchedule));
+  if (schedules.size !== 1) return null;
+  const only = [...schedules][0];
+  return typeof only === 'string' && only.length > 0 ? only : null;
+}
+
+/**
+ * Shared name -> narrowed catalog candidates step behind
+ * resolveGcnByName and resolveDeaScheduleByName (extracted unchanged
+ * from resolveGcnByName's original body, so GCN resolution behaves
+ * identically). Returns null on any miss.
+ */
+interface NameCandidates {
+  candidates: CatalogEntry[];
+  /** Tokens of the normalized query NOT covered by the nameIndex key that matched (strength/form words, or extra ingredients). */
+  leftoverTokens: string[];
+}
+
+function resolveCatalogCandidatesByName(
+  rawName: string,
+  nameIndex: Map<string, string[]>,
+  ndcIndex: Map<string, CatalogEntry>
+): CatalogEntry[] | null {
+  return resolveNameCandidates(rawName, nameIndex, ndcIndex)?.candidates ?? null;
+}
+
+function resolveNameCandidates(
+  rawName: string,
+  nameIndex: Map<string, string[]>,
+  ndcIndex: Map<string, CatalogEntry>
+): NameCandidates | null {
   const normalized = normalizeCatalogText(rawName);
   if (!normalized) return null;
   const tokens = normalized.split(' ').filter(Boolean);
   if (tokens.length === 0) return null;
 
   let candidateNdcs: string[] | undefined;
+  let matchedLen = 0;
   for (let len = Math.min(MAX_CATALOG_NAME_KEY_TOKENS, tokens.length); len >= 1; len--) {
     const key = tokens.slice(0, len).join(' ');
     const hit = nameIndex.get(key);
     if (hit && hit.length > 0) {
       candidateNdcs = hit;
+      matchedLen = len;
       break;
     }
   }
   if (!candidateNdcs) return null;
+  const leftoverTokens = tokens.slice(matchedLen);
 
   let candidates = candidateNdcs
     .map((ndc) => ndcIndex.get(ndc))
@@ -189,12 +261,25 @@ export function resolveGcnByName(
     candidates = confirmed;
   }
 
-  const distinctGcns = new Set(
-    candidates.map((c) => c.gcn).filter((g): g is string => typeof g === 'string' && g.length > 0)
-  );
-  if (distinctGcns.size !== 1) return null; // ambiguous (or no candidate had a GCN) -> miss, never a guess
+  return { candidates, leftoverTokens };
+}
 
-  return [...distinctGcns][0] as string;
+/**
+ * Words that may trail the matched catalog key without changing WHICH
+ * drug is named: dose forms, units, salts and release qualifiers. Any
+ * OTHER leftover word (e.g. "apap", "butalbital", "guaifenesin") is a
+ * second ingredient the first-word match never looked at.
+ */
+const SCHEDULE_NOISE_TOKENS: ReadonlySet<string> = new Set([
+  'mg', 'mcg', 'ml', 'g', 'gm', 'meq', 'unit', 'units', 'per', 'hr', 'hour',
+  'tablet', 'tablets', 'tab', 'tabs', 'capsule', 'capsules', 'cap', 'caps',
+  'solution', 'syrup', 'suspension', 'patch', 'film', 'oral', 'concentrate', 'powder',
+  'hcl', 'hydrochloride', 'sulfate', 'sodium', 'tartrate', 'bitartrate', 'hydrobromide', 'mesylate',
+  'er', 'xr', 'sr', 'cr', 'la', 'ir', 'dr', 'ec', 'odt', 'xl', 'cd', 'chewable', 'extended', 'release', 'immediate', 'delayed'
+]);
+
+function isStrengthOrFormToken(token: string): boolean {
+  return /\d/.test(token) || SCHEDULE_NOISE_TOKENS.has(token);
 }
 
 export class CatalogDataProvider {
@@ -221,5 +306,15 @@ export class CatalogDataProvider {
    * instance's loaded (or gracefully empty) indexes. */
   resolveGcnByName(rawName: string): string | null {
     return resolveGcnByName(rawName, this.nameIndex, this.ndcIndex);
+  }
+
+  /** Whole-ingredient-set schedule lookup (drug/ingredient-set.ts) over this instance's catalog. */
+  resolveDeaScheduleByIngredientSet(rawName: string): string | null {
+    return resolveDeaScheduleByIngredientSet(rawName, this.ndcIndex);
+  }
+
+  /** See resolveDeaScheduleByName's doc — that function bound to this instance's indexes. */
+  resolveDeaScheduleByName(rawName: string): string | null {
+    return resolveDeaScheduleByName(rawName, this.nameIndex, this.ndcIndex);
   }
 }
