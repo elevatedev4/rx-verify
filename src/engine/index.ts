@@ -252,10 +252,19 @@ export function verify(
     extractAvailableDateFromText(source.notes) ??
     extractAvailableDateFromText(source.sig) ??
     null;
+  // "Control not found" vs "control found but empty": the overlay sends
+  // entered.availableDate as null/absent when PioneerRx's available-for-
+  // fill control was NOT found on screen (its AutomationId is still
+  // unconfirmed), and as "" when the control was found and is empty.
+  // Only a found control may be compared; a control that wasn't read
+  // never produces a yellow "none entered in PioneerRx".
+  const enteredAvailableControlRead = entered.availableDate !== undefined && entered.availableDate !== null;
   const enteredAvailable = stringifyScalar(entered.availableDate);
   // Legacy behavior (round 5 fix 3) is kept exactly for a non-C2 Rx
-  // whose label-based Available date is the ONLY available-date signal:
-  // the row mirrors the written verdict. Everything else gets the real
+  // whose label-based Available date is the ONLY available-date signal
+  // (no value entered in PioneerRx, control found-empty OR not read):
+  // the row mirrors the written verdict. A C2 Rx whose control was not
+  // read gets NO Available row. Everything else gets the real
   // Rx-available vs PioneerRx-available comparison.
   const legacyAvailableMirror = stringifyScalar(source.availableDate) !== null && !isC2 && enteredAvailable === null;
   const availableDateResult = legacyAvailableMirror
@@ -283,7 +292,9 @@ export function verify(
   // is rendered — computed once and reused both at construction (below)
   // and in the completeness assertion (further down), so the two can
   // never drift apart.
-  const includeAvailableDate = sourceAvailableEffective !== null || enteredAvailable !== null;
+  const includeAvailableDate =
+    legacyAvailableMirror ||
+    (enteredAvailableControlRead && (sourceAvailableEffective !== null || enteredAvailable !== null));
 
   const verdicts: FieldVerdict[] = [
     {

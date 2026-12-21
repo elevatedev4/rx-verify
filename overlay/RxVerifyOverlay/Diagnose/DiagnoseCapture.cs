@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
+using RxVerifyOverlay.Uia;
 
 namespace RxVerifyOverlay.Diagnose;
 
@@ -41,6 +43,24 @@ public sealed class DiagnoseCapture
 
     private int _nodeTotal;
 
+    /// <summary>
+    /// The date controls of PioneerRx's edit panel the engine depends on (C2 written-from-Expire
+    /// and Available-for-fill). The Diagnose report states, per id, whether it was found.
+    /// uxAvailableDate is a best guess; a run on the work PC shows the real id in DATE-LIKE IDS.
+    /// </summary>
+    private static readonly string[] DateControlIds =
+    {
+        FieldMap.EnteredWrittenDateId,
+        FieldMap.EnteredExpirationDateId,
+        FieldMap.EnteredAvailableDateId,
+    };
+
+    /// <summary>Sanitized (code-style) AutomationIds that look like a date control. Ids only, never text.</summary>
+    private static readonly Regex DateLikeId = new("(?<!up)date|expir|avail|written|dnf", RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>Distinct sanitized AutomationIds seen in the UIA walks that match <see cref="DateLikeId"/>.</summary>
+    private readonly SortedSet<string> _dateLikeIds = new(StringComparer.Ordinal);
+
     public DiagnoseCapture(IDiagnoseSource source, IReadOnlyCollection<string> pioneerProcessNames)
     {
         _source = source;
@@ -51,6 +71,7 @@ public sealed class DiagnoseCapture
     {
         var lines = new List<string>();
         _nodeTotal = 0;
+        _dateLikeIds.Clear();
         var stopped = false;
 
         IReadOnlyList<long> windows;
@@ -84,6 +105,10 @@ public sealed class DiagnoseCapture
         lines.Add($"WINDOWS: {windows.Count} visible top-level, {walk.Count} walked (Pioneer process, or opened by a Pioneer window)");
         lines.AddRange(windowLines);
 
+        // The date-control summary is filled in after the walks but sits here, ahead of the
+        // trees, so trimming a very large capture from the end never drops it.
+        var summaryAt = lines.Count;
+
         // 2. Trees. The foreground window and Pioneer-owned dialogs come first: if a very
         //    large capture has to be trimmed to fit, the end of the report is what goes.
         foreach (var w in walk.OrderBy(w => w.Foreground ? 0 : 1).ThenBy(w => w.OwnedByPioneer ? 0 : 1).ThenBy(w => w.Order))
@@ -103,11 +128,21 @@ public sealed class DiagnoseCapture
             if (stopped) break;
         }
 
+        lines.InsertRange(summaryAt, DateControlSummary(walk.Count));
+
         if (stopped) lines.Add("(capture stopped early: time budget reached; the rest is not listed)");
         return new DiagnoseCaptureResult(lines, windows.Count, walk.Count, _nodeTotal, stopped);
     }
 
     private sealed class Counter { public int Nodes; public bool CapNoted; }
+
+    /// <summary>Id-only summary of the edit panel's date controls: found / NOT FOUND per expected id, plus every date-like id seen.</summary>
+    private IEnumerable<string> DateControlSummary(int walkedWindows)
+    {
+        var parts = DateControlIds.Select(id => $"{id}={(_dateLikeIds.Contains(id) ? "found" : "NOT FOUND")}");
+        yield return $"DATE CONTROLS (AutomationIds only, from {walkedWindows} walked window(s), {_nodeTotal} nodes; a node cap can hide a control): {string.Join(" ", parts)}";
+        yield return "DATE-LIKE IDS: " + (_dateLikeIds.Count == 0 ? "(none)" : string.Join(" ", _dateLikeIds));
+    }
 
     /// <summary>Returns true when the walk was cut short by cancellation.</summary>
     private bool WalkWin32(long hwnd, int depth, List<string> lines, CancellationToken ct, Counter counter)
@@ -161,10 +196,13 @@ public sealed class DiagnoseCapture
         catch { kids = Array.Empty<IDiagnoseUiaNode>(); }
 
         var patterns = Safe(() => node.Patterns, Array.Empty<string>());
+        var sanitizedId = DiagnoseSanitizer.AutomationId(Safe(() => node.AutomationId, null));
+        if (sanitizedId.Length > 0 && sanitizedId[0] != '<' && sanitizedId != "-" && DateLikeId.IsMatch(sanitizedId))
+            _dateLikeIds.Add(sanitizedId);
         var line =
             $"{depth} {DiagnoseSanitizer.EnumName(Safe(() => node.ControlType, null))}" +
             $" class={DiagnoseSanitizer.ClassName(Safe(() => node.ClassName, null))}" +
-            $" id={DiagnoseSanitizer.AutomationId(Safe(() => node.AutomationId, null))}" +
+            $" id={sanitizedId}" +
             $" b={Safe(() => node.Bounds, default)}" +
             (Safe(() => node.Enabled, true) ? "" : " dis") +
             (Safe(() => node.Offscreen, false) ? " off" : "") +

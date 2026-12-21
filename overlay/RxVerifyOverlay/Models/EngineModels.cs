@@ -56,7 +56,8 @@ public sealed class PrescriptionRecord
     /// <summary>
     /// Mirrors types.ts PrescriptionRecord.availableDate. ENTERED side: the
     /// available-for-fill date shown in PioneerRx (see FieldMap.
-    /// EnteredAvailableDateId). The source side is derived by the engine
+    /// EnteredAvailableDateId); null = control NOT FOUND (no comparison), "" =
+    /// found but empty. The source side is derived by the engine
     /// (Available label / notes / sig), so the C# source never sets it.
     /// </summary>
     public string? AvailableDate { get; set; }

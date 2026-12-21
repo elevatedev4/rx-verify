@@ -194,7 +194,7 @@ public sealed class FieldReader
             // written date from Expire (written = Expire - 90 days) when
             // PioneerRx's written date is blank.
             ExpirationDate = ReadEditOrCombo(FieldMap.EnteredExpirationDateId),
-            AvailableDate = ReadEditOrCombo(FieldMap.EnteredAvailableDateId),
+            AvailableDate = ReadEditOrComboKeepingPresence(FieldMap.EnteredAvailableDateId),
             Drug = new DrugDescriptor
             {
                 Name = ReadEditOrCombo(FieldMap.EnteredItemQuickSearchId),
@@ -459,6 +459,26 @@ public sealed class FieldReader
     private string? ReadEditOrCombo(string automationId)
     {
         try { return ReadWithRetry(automationId, UiaTreeWalker.ReadEditOrComboValue); }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// Like ReadEditOrCombo, but tells "control NOT FOUND" (null) apart from
+    /// "control found but empty" (""). Used for PioneerRx's available-for-fill
+    /// date (FieldMap.EnteredAvailableDateId, an unconfirmed AutomationId):
+    /// the engine only compares a control that was actually found, so a wrong
+    /// id never shows up as "none entered in PioneerRx".
+    /// </summary>
+    private string? ReadEditOrComboKeepingPresence(string automationId)
+    {
+        try
+        {
+            // Resolve first: a found element is cached, so the read below reuses it;
+            // a missing one returns here without a second search.
+            if (ResolveElement(automationId) is null) return null;
+            var value = ReadWithRetry(automationId, UiaTreeWalker.ReadEditOrComboValue);
+            return IsBlank(value) ? string.Empty : value;
+        }
         catch { return null; }
     }
 

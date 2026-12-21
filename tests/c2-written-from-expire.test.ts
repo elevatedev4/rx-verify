@@ -295,11 +295,29 @@ describe('verify(): available-for-fill date row', () => {
     expect(verdictOf(r, 'availableDate').status).toBe('green');
   });
 
-  it('YELLOW when the Rx has a date but Pioneer has none (C2)', () => {
-    const r = verify({ ...c2, availableDate: '11/30/26' }, enteredC2, provider, withCatalog);
+  it('YELLOW when the Rx has a date and the Pioneer control is FOUND but empty (C2)', () => {
+    const r = verify({ ...c2, availableDate: '11/30/26' }, { ...enteredC2, availableDate: '' }, provider, withCatalog);
     const v = verdictOf(r, 'availableDate');
     expect(v.status).toBe('yellow');
     expect(v.explanation).toMatch(/none is entered in PioneerRx/);
+  });
+
+  it('NO Available row (never a yellow "none entered") when the Pioneer control was NOT FOUND (C2, label)', () => {
+    const r = verify({ ...c2, availableDate: '11/30/26' }, enteredC2, provider, withCatalog);
+    expect(r.verdicts.some((v) => v.field === 'availableDate')).toBe(false);
+    expect(JSON.stringify(r.verdicts)).not.toMatch(/none is entered in PioneerRx/);
+  });
+
+  it('NO Available row when the control was NOT FOUND and the date is in the notes or instructions', () => {
+    const fromNotes = verify({ ...c2, notes: 'DNF until 11/30/26' }, { ...enteredC2, availableDate: null }, provider, withCatalog);
+    expect(fromNotes.verdicts.some((v) => v.field === 'availableDate')).toBe(false);
+    const fromSig = verify({ ...c2, sig: 'Do not fill until 11/30/26' }, enteredC2, provider, withCatalog);
+    expect(fromSig.verdicts.some((v) => v.field === 'availableDate')).toBe(false);
+  });
+
+  it('a not-found control does not disturb the written-date verdicts', () => {
+    const r = verify({ ...c2, availableDate: '11/30/26' }, enteredC2, provider, withCatalog);
+    expect(verdictOf(r, 'dateWritten').reasonCode).toBe('c2_written_from_expire_match');
   });
 
   it('YELLOW when Pioneer has a date but the Rx shows none', () => {
@@ -307,6 +325,16 @@ describe('verify(): available-for-fill date row', () => {
     const v = verdictOf(r, 'availableDate');
     expect(v.status).toBe('yellow');
     expect(v.explanation).toMatch(/none was found on the Rx/);
+  });
+
+  it('Expire control NOT FOUND (absent/null): no calculation, today\'s written-date behavior', () => {
+    const noExpire = { dateWritten: '', drug: { name: 'Zylodrine 10mg Tablet' } };
+    for (const entered of [noExpire, { ...noExpire, expirationDate: null }]) {
+      const v = verdictOf(verify(c2, entered, provider, withCatalog), 'dateWritten');
+      expect(v.reasonCode).not.toBe('c2_written_from_expire_match');
+      expect(v.reasonCode).not.toBe('c2_written_from_expire_mismatch');
+      expect(v.status).toBe('yellow');
+    }
   });
 
   it('a dateless DNF yields no available row at all', () => {

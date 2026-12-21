@@ -131,9 +131,10 @@ public static class FieldMap
     /// uxExpirationDate naming) — it appears in none of the repo's UIA
     /// dumps, fixtures or docs. Confirm on a live PioneerRx workstation
     /// ("Dump UIA Tree" on an Rx with an available-for-fill date entered)
-    /// and correct this constant if it differs. While wrong, the field
-    /// simply reads blank (never an error), so the Available row shows
-    /// yellow "none is entered in PioneerRx" when the Rx has a date.
+    /// and correct this constant if it differs. While wrong, when the control
+    /// is not found, FieldReader sends AvailableDate = null ("not read") and
+    /// the engine makes NO Available comparison (a found-but-empty control
+    /// sends "" and DOES compare). Diagnose lists this id and whether it was found.
     /// </summary>
     public const string EnteredAvailableDateId = "uxAvailableDate";
 

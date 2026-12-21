@@ -107,6 +107,9 @@ export interface PrescriptionRecord {
    * available-for-fill date field. Compared with the Rx's available
    * date (this field on the source, or a date found in `notes`/`sig`
    * via normalize/available-date.ts) by compareAvailableForFill.
+   * On the entered side, absent/null means the PioneerRx control was NOT
+   * FOUND on screen (no available-date comparison is made); "" means it
+   * was found and is empty (comparison runs; Rx date + empty = yellow).
    */
   availableDate?: string;
   /**
