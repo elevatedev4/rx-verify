@@ -200,7 +200,10 @@ public sealed class FieldReader
                 Name = ReadEditOrCombo(FieldMap.EnteredItemQuickSearchId),
                 // No NDC is exposed anywhere in the left entered panel in
                 // either real dump — see this class's doc comment above
-                // ("DRUG COMPARISON").
+                // ("DRUG COMPARISON"). The engine's Schedule II lookup uses
+                // entered.drug.ndc FIRST when present (then the Rx's written
+                // NDC, then the strict name path); wire a Pioneer NDC control
+                // in here once one is confirmed on a live Diagnose run.
                 Ndc = null
             },
             Sig = ReadEditOrCombo(FieldMap.EnteredDirectionsId),

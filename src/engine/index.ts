@@ -184,11 +184,15 @@ function resolveIsScheduleII(source: ScriptData, entered: EnteredData, evidence:
   const catalog = evidence?.catalogProvider;
   if (!catalog) return false;
 
-  const ndc = source.drug?.ndc ? parseNdc(source.drug.ndc) : null;
-  if (ndc) {
+  // NDC lookups first: the NDC PioneerRx has entered (the dispensed
+  // product), then the Rx's written NDC. The first one found in the
+  // catalog decides, so an entered NDC wins over a differing written one.
+  // Only a catalog schedule of II counts as C2; no NDC hit falls through
+  // to the strict name path below.
+  for (const rawNdc of [entered.drug?.ndc, source.drug?.ndc]) {
+    const ndc = rawNdc ? parseNdc(rawNdc) : null;
+    if (!ndc) continue;
     const entry = catalog.getByNdc(ndc.normalized11);
-    // The Rx's written NDC is the strongest identity signal: when it is
-    // in the catalog, its schedule decides.
     if (entry) return isScheduleII(entry.deaSchedule);
   }
 

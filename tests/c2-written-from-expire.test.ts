@@ -286,6 +286,59 @@ describe('CatalogDataProvider.resolveDeaScheduleByName', () => {
   });
 });
 
+describe('verify(): Schedule II lookup order is entered NDC, written NDC, then the strict name path', () => {
+  // A "Norco-like" combination: its name does not resolve by name, only its NDC identifies it.
+  const comboName = { name: 'Zymorco 10-325' };
+  const enteredBase = { dateWritten: '', expirationDate: '2/2/27' };
+  const source = (drug: { name: string; ndc?: string }) => ({ dateWritten: '11/4/26', drug });
+  const calculated = (r: ReturnType<typeof verify>) => verdictOf(r, 'dateWritten').reasonCode === 'c2_written_from_expire_match';
+
+  it('a combo product resolves as C2 from the Pioneer-entered NDC even though the name path knows nothing', () => {
+    const r = verify(source(comboName), { ...enteredBase, drug: { ...comboName, ndc: '99999-0001-01' } }, provider, withCatalog);
+    expect(calculated(r)).toBe(true);
+  });
+
+  it('the same combo with no NDC anywhere is unknown: no calculation', () => {
+    const r = verify(source(comboName), { ...enteredBase, drug: comboName }, provider, withCatalog);
+    expect(calculated(r)).toBe(false);
+  });
+
+  it('entered NDC (C2) wins over a written NDC that is not C2', () => {
+    const r = verify(
+      source({ ...comboName, ndc: '99999-0002-02' }),
+      { ...enteredBase, drug: { ...comboName, ndc: '99999-0001-01' } },
+      provider,
+      withCatalog
+    );
+    expect(calculated(r)).toBe(true);
+  });
+
+  it('entered NDC (not C2) wins over a written NDC that is C2: no calculation', () => {
+    const r = verify(
+      source({ ...comboName, ndc: '99999-0001-01' }),
+      { ...enteredBase, drug: { ...comboName, ndc: '99999-0002-02' } },
+      provider,
+      withCatalog
+    );
+    expect(calculated(r)).toBe(false);
+  });
+
+  it('an entered NDC the catalog does not know falls back to the written NDC', () => {
+    const r = verify(
+      source({ ...comboName, ndc: '99999-0001-01' }),
+      { ...enteredBase, drug: { ...comboName, ndc: '99999-7777-77' } },
+      provider,
+      withCatalog
+    );
+    expect(calculated(r)).toBe(true);
+  });
+
+  it('a C3/C4 entered NDC is not C2', () => {
+    const r = verify(source(comboName), { ...enteredBase, drug: { ...comboName, ndc: '99999-0003-03' } }, provider, withCatalog);
+    expect(calculated(r)).toBe(false);
+  });
+});
+
 describe('verify(): C2 written date calculated from Expire', () => {
   const base = {
     source: { dateWritten: '11/4/26', drug: C2_DRUG },
