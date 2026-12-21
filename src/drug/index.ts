@@ -2096,6 +2096,13 @@ export interface CatalogEquivalenceProvider {
    * never calls it.
    */
   resolveDeaScheduleByName?(rawName: string): string | null;
+  /**
+   * OPTIONAL: DEA schedule shared by every catalog product whose WHOLE
+   * active-ingredient set equals the one the name states (combination
+   * products included), or null — see drug/ingredient-set.ts. Used only by
+   * the engine's C2 written-date calculation.
+   */
+  resolveDeaScheduleByIngredientSet?(rawName: string): string | null;
 }
 
 /**

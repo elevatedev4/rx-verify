@@ -23,6 +23,9 @@ import {
   extractReleaseQualifier
 } from './index.js';
 import type { CatalogData, CatalogEntry } from './catalog-data-format.js';
+import { resolveDeaScheduleByIngredientSet } from './ingredient-set.js';
+
+export { resolveDeaScheduleByIngredientSet } from './ingredient-set.js';
 
 export type { CatalogEntry } from './catalog-data-format.js';
 
@@ -303,6 +306,11 @@ export class CatalogDataProvider {
    * instance's loaded (or gracefully empty) indexes. */
   resolveGcnByName(rawName: string): string | null {
     return resolveGcnByName(rawName, this.nameIndex, this.ndcIndex);
+  }
+
+  /** Whole-ingredient-set schedule lookup (drug/ingredient-set.ts) over this instance's catalog. */
+  resolveDeaScheduleByIngredientSet(rawName: string): string | null {
+    return resolveDeaScheduleByIngredientSet(rawName, this.ndcIndex);
   }
 
   /** See resolveDeaScheduleByName's doc — that function bound to this instance's indexes. */

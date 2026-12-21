@@ -315,6 +315,31 @@ public class DiagnoseCaptureTests
 
         Assert.Contains(result.Lines, l => l.StartsWith("DATE CONTROLS", StringComparison.Ordinal) && l.Contains("uxExpirationDate=NOT FOUND"));
         Assert.Contains("DATE-LIKE IDS: (none)", result.Lines);
+        Assert.Contains("NDC CONTROLS (AutomationIds only): none found", result.Lines);
+    }
+
+    [Fact]
+    public void NdcControlLineSaysNoneFoundWhenThePanelHasNoNdcLikeId()
+    {
+        var src = FakeSource.Build();
+        DateControlRoot(src, "uxWrittenDate", "txtOther");
+
+        Assert.Contains("NDC CONTROLS (AutomationIds only): none found", Capture(src).Lines);
+    }
+
+    [Fact]
+    public void NdcControlLineListsNdcLikeIdsAndNothingElse()
+    {
+        var src = FakeSource.Build();
+        DateControlRoot(src, "uxWrittenDate", "uxNdc", "uxDispensedNdcUpc", "txtOther", Fakes.FakeDob + " ndc");
+
+        var result = Capture(src);
+        var line = result.Lines.Single(l => l.StartsWith("NDC CONTROLS", StringComparison.Ordinal));
+
+        Assert.Equal("NDC CONTROLS (AutomationIds only): found uxDispensedNdcUpc uxNdc", line);
+        Fakes.AssertNoLeak(line, "ndc control line");
+        var lines = result.Lines.ToList();
+        Assert.True(lines.IndexOf(line) < lines.FindIndex(l => l.StartsWith("TREE", StringComparison.Ordinal)));
     }
 
     private sealed class ThrowingNode : IDiagnoseUiaNode

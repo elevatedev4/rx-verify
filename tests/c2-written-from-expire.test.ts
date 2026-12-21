@@ -9,7 +9,7 @@ import { extractAvailableDateFromText } from '../src/normalize/available-date.js
 import { verify, isScheduleII, type VerifyOptions } from '../src/engine/index.js';
 import { FixtureProvider, type DrugEquivalenceEvidence } from '../src/drug/index.js';
 import { parseEscriptOcr, type OcrWord } from '../src/ocr/parseEscriptOcr.js';
-import { CatalogDataProvider, catalogNameIndexKeys, resolveDeaScheduleByName } from '../src/drug/catalog.js';
+import { CatalogDataProvider, catalogNameIndexKeys, resolveDeaScheduleByName, resolveDeaScheduleByIngredientSet } from '../src/drug/catalog.js';
 
 /**
  * SYNTHETIC DATA ONLY. Drug names/NDCs below are invented; no real
@@ -335,6 +335,131 @@ describe('verify(): Schedule II lookup order is entered NDC, written NDC, then t
 
   it('a C3/C4 entered NDC is not C2', () => {
     const r = verify(source(comboName), { ...enteredBase, drug: { ...comboName, ndc: '99999-0003-03' } }, provider, withCatalog);
+    expect(calculated(r)).toBe(false);
+  });
+});
+
+describe('resolveDeaScheduleByIngredientSet: whole ingredient set, never a partial name', () => {
+  // Synthetic rows shaped like the real abbreviated wholesaler descriptions (invented labeler codes).
+  const rows: Array<[string, string]> = [
+    ['HYDROC APAP TB 10 325MG ZZA100', '2'],
+    ['HYDROC B AC TB 5 325 ZZB 500', '2'],
+    ['HYDROC ACE O SOL 1 2% ZZC30', '0'], // hydrocortisone acetate: looks like HYDROC + ACE
+    ['OXYCOD APAP TB 10 325MG ZZA100', '2'],
+    ['OXYCODONE APAP 7.5 325 ZZD500', '0'], // data glitch row: a different strength
+    ['AMPHET MIX SLT TB 20MG ZZA100@', '2'],
+    ['AMPHET COMBO TAB 20MG ZZE', '2'],
+    ['FENTAN TRN PTCH 25MCG H ZZF5', '2'],
+    ['FENTANYL TDS 25MCG HR ZZG 5@', '2'],
+    ['METHYLPH ER TAB 36MG ZZH 100@', '2'],
+    ['ACETAM COD TB300 30MG ZZA 100', '3'],
+    ['APAP COD TB 300 15MG ZZI', '3'],
+    ['BUT ASP CAF COD PHO CP', '3'],
+    ['BUT APAP CAF COD CP 50 300 40 30 ZZJ', '3'],
+    ['COD GUA 10-100MG 5MLMETH120ML@', '5'],
+    ['CODEINE SU TB15MG ZZK100', '2'],
+    ['MIXPROD APAP COD TB 300 60MG ZZL', '3'],
+    ['MIXPROD APAP COD TB 300 60MG ZZM', '2'] // synthetic disagreement for the mixed rule
+  ];
+  const ndcIndex = new Map<string, { gcn: string | null; description: string; brandGeneric: 'brand' | 'generic' | null; deaSchedule: string | null }>(
+    rows.map(([description, deaSchedule], i) => [String(10000000000 + i), { gcn: null, description, brandGeneric: 'generic', deaSchedule }])
+  );
+  const sched = (name: string) => resolveDeaScheduleByIngredientSet(name, ndcIndex);
+
+  it('resolves the combination and single-ingredient C2 shapes from the whole ingredient set', () => {
+    expect(sched('hydrocodone/apap 10-325')).toBe('2');
+    expect(sched('Hydrocodone Bitartrate and Acetaminophen 5-325 mg')).toBe('2');
+    expect(sched('oxycodone/APAP 10-325')).toBe('2');
+    expect(sched('dextroamphetamine amphetamine 20 mg')).toBe('2');
+    expect(sched('fentanyl 25 mcg/hr patch')).toBe('2');
+    expect(sched('methylphenidate ER 36 mg')).toBe('2');
+  });
+
+  it('a stated strength excludes the look-alike rows (hydrocortisone, the odd-strength glitch row)', () => {
+    expect(sched('oxycodone/APAP 7.5-325')).toBe('0');
+    expect(sched('oxycodone/APAP 10-325')).toBe('2');
+  });
+
+  it('codeine combinations are never Schedule II', () => {
+    for (const name of ['acetaminophen/codeine 300-30', 'apap with codeine', 'butalbital/apap/caffeine/codeine', 'butalbital aspirin caffeine codeine', 'guaifenesin/codeine']) {
+      expect(isScheduleII(sched(name)), name).toBe(false);
+    }
+    expect(sched('acetaminophen/codeine 300-30')).toBe('3');
+    expect(sched('guaifenesin/codeine')).toBe('5');
+  });
+
+  it('an ingredient set is not matched by a subset or superset name', () => {
+    expect(sched('oxycodone')).toBeNull(); // no single-ingredient oxycodone row: the combos must not answer
+    expect(sched('hydrocodone')).toBeNull();
+    expect(sched('codeine apap guaifenesin')).toBeNull();
+    expect(sched('codeine')).toBe('2'); // the single-ingredient codeine row
+  });
+
+  it('mixed schedules among the matches are unknown', () => {
+    expect(sched('mixprod apap codeine 300-60')).toBeNull(); // unknown word
+    expect(sched('acetaminophen codeine 300-60')).toBeNull(); // 3 vs 2 across two matching rows
+    expect(sched('oxycodone/APAP')).toBeNull(); // no strength: 2 and 0 both match
+  });
+
+  it('brand names and unrecognised words stay unknown', () => {
+    for (const name of ['Norco 10-325', 'Percocet 10-325', 'Adderall 20 mg', 'hydrocodone/apap zorbex', '', '10 mg']) {
+      expect(sched(name), name).toBeNull();
+    }
+  });
+
+  it('real catalog: the target combination names resolve to C2 and the codeine combinations do not', () => {
+    const real = new CatalogDataProvider();
+    for (const name of [
+      'hydrocodone/apap 10-325',
+      'oxycodone/APAP 10-325',
+      'dextroamphetamine amphetamine 20 mg',
+      'fentanyl 25 mcg/hr patch',
+      'methylphenidate ER 36 mg'
+    ]) {
+      expect(isScheduleII(real.resolveDeaScheduleByIngredientSet(name)), name).toBe(true);
+    }
+    for (const name of ['acetaminophen/codeine', 'acetaminophen/codeine 300-30', 'butalbital/apap/caffeine/codeine', 'guaifenesin/codeine']) {
+      expect(isScheduleII(real.resolveDeaScheduleByIngredientSet(name)), name).toBe(false);
+    }
+    for (const brand of ['Norco 10-325', 'Percocet 10-325', 'Adderall 20 mg']) {
+      expect(real.resolveDeaScheduleByIngredientSet(brand), brand).toBeNull();
+    }
+  });
+});
+
+describe('verify(): combination names resolve through the whole ingredient set', () => {
+  const real = new CatalogDataProvider();
+  const withReal: VerifyOptions = { evidence: { catalogProvider: real } };
+  const calculated = (r: ReturnType<typeof verify>) => verdictOf(r, 'dateWritten').reasonCode === 'c2_written_from_expire_match';
+  const entered = (name: string) => ({ dateWritten: '', expirationDate: '2/2/27', drug: { name } });
+  const written = (name: string) => ({ dateWritten: '11/4/26', drug: { name } });
+
+  it('a hydrocodone/APAP combination (no NDC) now calculates', () => {
+    expect(calculated(verify(written('Hydrocodone/APAP 10-325 tablet'), entered('hydrocodone bitartrate and acetaminophen 10-325 mg tab'), provider, withReal))).toBe(true);
+  });
+
+  it('the Pioneer-entered name wins over the Rx name', () => {
+    expect(calculated(verify(written('guaifenesin/codeine'), entered('oxycodone/APAP 10-325'), provider, withReal))).toBe(true);
+    expect(calculated(verify(written('oxycodone/APAP 10-325'), entered('guaifenesin/codeine'), provider, withReal))).toBe(false);
+  });
+
+  it('the Rx name decides when the entered name is unknown', () => {
+    expect(calculated(verify(written('oxycodone/APAP 10-325'), entered('Zorbex'), provider, withReal))).toBe(true);
+  });
+
+  it('codeine combinations and brand names never calculate', () => {
+    for (const name of ['acetaminophen/codeine 300-30', 'butalbital/apap/caffeine/codeine', 'guaifenesin/codeine', 'Norco 10-325']) {
+      expect(calculated(verify(written(name), entered(name), provider, withReal)), name).toBe(false);
+    }
+  });
+
+  it('an NDC lookup still wins over the ingredient-set step', () => {
+    const r = verify(
+      written('oxycodone/APAP 10-325'),
+      { dateWritten: '', expirationDate: '2/2/27', drug: { name: 'oxycodone/APAP 10-325', ndc: '99999-0002-02' } },
+      provider,
+      { evidence: { catalogProvider: { ...fakeCatalog, resolveDeaScheduleByIngredientSet: (n) => real.resolveDeaScheduleByIngredientSet(n) } } }
+    );
     expect(calculated(r)).toBe(false);
   });
 });

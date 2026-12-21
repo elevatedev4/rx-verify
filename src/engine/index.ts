@@ -196,6 +196,18 @@ function resolveIsScheduleII(source: ScriptData, entered: EnteredData, evidence:
     if (entry) return isScheduleII(entry.deaSchedule);
   }
 
+  // Whole-ingredient-set step (combination products such as hydrocodone/
+  // APAP): the Pioneer-entered name wins, then the Rx's name. A name that
+  // resolves decides — C2 only when every catalog product with exactly
+  // that ingredient set is Schedule II. Unknown falls through.
+  if (catalog.resolveDeaScheduleByIngredientSet) {
+    for (const rawName of [entered.drug?.name, source.drug?.name]) {
+      if (typeof rawName !== 'string' || rawName.trim() === '') continue;
+      const schedule = catalog.resolveDeaScheduleByIngredientSet(rawName);
+      if (schedule !== null) return isScheduleII(schedule);
+    }
+  }
+
   if (!catalog.resolveDeaScheduleByName) return false;
   const schedules = [source.drug?.name, entered.drug?.name]
     .filter((n): n is string => typeof n === 'string' && n.trim() !== '')

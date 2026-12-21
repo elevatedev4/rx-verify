@@ -61,6 +61,12 @@ public sealed class DiagnoseCapture
     /// <summary>Distinct sanitized AutomationIds seen in the UIA walks that match <see cref="DateLikeId"/>.</summary>
     private readonly SortedSet<string> _dateLikeIds = new(StringComparer.Ordinal);
 
+    /// <summary>Sanitized (code-style) AutomationIds that look like an NDC/UPC control, so the entered NDC can be wired later. Ids only.</summary>
+    private static readonly Regex NdcLikeId = new("ndc|upc", RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>Distinct sanitized AutomationIds seen in the UIA walks that match <see cref="NdcLikeId"/>.</summary>
+    private readonly SortedSet<string> _ndcLikeIds = new(StringComparer.Ordinal);
+
     public DiagnoseCapture(IDiagnoseSource source, IReadOnlyCollection<string> pioneerProcessNames)
     {
         _source = source;
@@ -72,6 +78,7 @@ public sealed class DiagnoseCapture
         var lines = new List<string>();
         _nodeTotal = 0;
         _dateLikeIds.Clear();
+        _ndcLikeIds.Clear();
         var stopped = false;
 
         IReadOnlyList<long> windows;
@@ -142,6 +149,7 @@ public sealed class DiagnoseCapture
         var parts = DateControlIds.Select(id => $"{id}={(_dateLikeIds.Contains(id) ? "found" : "NOT FOUND")}");
         yield return $"DATE CONTROLS (AutomationIds only, from {walkedWindows} walked window(s), {_nodeTotal} nodes; a node cap can hide a control): {string.Join(" ", parts)}";
         yield return "DATE-LIKE IDS: " + (_dateLikeIds.Count == 0 ? "(none)" : string.Join(" ", _dateLikeIds));
+        yield return "NDC CONTROLS (AutomationIds only): " + (_ndcLikeIds.Count == 0 ? "none found" : $"found {string.Join(" ", _ndcLikeIds)}");
     }
 
     /// <summary>Returns true when the walk was cut short by cancellation.</summary>
@@ -197,8 +205,11 @@ public sealed class DiagnoseCapture
 
         var patterns = Safe(() => node.Patterns, Array.Empty<string>());
         var sanitizedId = DiagnoseSanitizer.AutomationId(Safe(() => node.AutomationId, null));
-        if (sanitizedId.Length > 0 && sanitizedId[0] != '<' && sanitizedId != "-" && DateLikeId.IsMatch(sanitizedId))
-            _dateLikeIds.Add(sanitizedId);
+        if (sanitizedId.Length > 0 && sanitizedId[0] != '<' && sanitizedId != "-")
+        {
+            if (DateLikeId.IsMatch(sanitizedId)) _dateLikeIds.Add(sanitizedId);
+            if (NdcLikeId.IsMatch(sanitizedId)) _ndcLikeIds.Add(sanitizedId);
+        }
         var line =
             $"{depth} {DiagnoseSanitizer.EnumName(Safe(() => node.ControlType, null))}" +
             $" class={DiagnoseSanitizer.ClassName(Safe(() => node.ClassName, null))}" +
