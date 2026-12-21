@@ -1,0 +1,350 @@
+import { describe, it, expect } from 'vitest';
+import {
+  calculateC2WrittenFromExpire,
+  compareCalculatedC2Written,
+  compareAvailableForFill,
+  parseDate
+} from '../src/normalize/date.js';
+import { extractAvailableDateFromText } from '../src/normalize/available-date.js';
+import { verify, isScheduleII, type VerifyOptions } from '../src/engine/index.js';
+import { FixtureProvider, type DrugEquivalenceEvidence } from '../src/drug/index.js';
+import { parseEscriptOcr, type OcrWord } from '../src/ocr/parseEscriptOcr.js';
+import { CatalogDataProvider } from '../src/drug/catalog.js';
+
+/**
+ * SYNTHETIC DATA ONLY. Drug names/NDCs below are invented; no real
+ * patient, prescriber or prescription data appears anywhere.
+ */
+
+const provider = new FixtureProvider();
+
+/** Fake wholesaler catalog: one invented C2, one invented non-controlled drug. */
+const SCHEDULES_BY_NDC: Record<string, string> = {
+  '99999000101': '2', // invented C2
+  '99999000202': '0', // invented non-controlled
+  '99999000303': '4' // invented C4
+};
+const SCHEDULES_BY_NAME: Record<string, string> = {
+  'zylodrine 10mg tablet': '2',
+  'quillamine 5mg tablet': '0'
+};
+const fakeCatalog: NonNullable<DrugEquivalenceEvidence['catalogProvider']> = {
+  getByNdc: (ndc11) => (ndc11 in SCHEDULES_BY_NDC ? { gcn: null, deaSchedule: SCHEDULES_BY_NDC[ndc11] ?? null } : null),
+  resolveGcnByName: () => null,
+  resolveDeaScheduleByName: (name) => SCHEDULES_BY_NAME[name.trim().toLowerCase()] ?? null
+};
+const withCatalog: VerifyOptions = { evidence: { catalogProvider: fakeCatalog } };
+
+const C2_DRUG = { name: 'Zylodrine 10mg Tablet', ndc: '99999-0001-01' };
+
+function verdictOf(result: ReturnType<typeof verify>, field: string) {
+  const v = result.verdicts.find((x) => x.field === field);
+  if (!v) throw new Error(`no verdict for ${field}`);
+  return v;
+}
+
+describe('calculateC2WrittenFromExpire (written = Expire - 90 days)', () => {
+  it("Will's example: Expire 2/2/27 -> written 11/4/26", () => {
+    expect(calculateC2WrittenFromExpire('2/2/27')).toBe('2026-11-04');
+  });
+
+  it('is exactly 90 days, NOT calendar 3 months (11/4/26 + 3 months would be 2/4/27)', () => {
+    expect(calculateC2WrittenFromExpire('2/4/27')).toBe('2026-11-06');
+  });
+
+  it('crosses a year boundary', () => {
+    expect(calculateC2WrittenFromExpire('1/15/2027')).toBe('2026-10-17');
+  });
+
+  it('crosses a month boundary (31-day and 30-day months)', () => {
+    expect(calculateC2WrittenFromExpire('3/31/2026')).toBe('2025-12-31');
+    expect(calculateC2WrittenFromExpire('6/30/2026')).toBe('2026-04-01');
+  });
+
+  it('handles a leap year (Feb 29 inside the window)', () => {
+    // 2028 is a leap year: 90 days before 3/1/2028 is 12/2/2027.
+    expect(calculateC2WrittenFromExpire('3/1/2028')).toBe('2027-12-02');
+    // Non-leap: 90 days before 3/1/2027 is 12/1/2026.
+    expect(calculateC2WrittenFromExpire('3/1/2027')).toBe('2026-12-01');
+    // Expire ON a leap day.
+    expect(calculateC2WrittenFromExpire('2/29/2028')).toBe('2027-12-01');
+  });
+
+  it('accepts ISO and month-name Expire formats', () => {
+    expect(calculateC2WrittenFromExpire('2027-02-02')).toBe('2026-11-04');
+    expect(calculateC2WrittenFromExpire('Feb 2, 2027')).toBe('2026-11-04');
+  });
+
+  it('returns null for blank or unparseable Expire', () => {
+    expect(calculateC2WrittenFromExpire('')).toBeNull();
+    expect(calculateC2WrittenFromExpire(undefined)).toBeNull();
+    expect(calculateC2WrittenFromExpire('soon')).toBeNull();
+  });
+});
+
+describe('compareCalculatedC2Written', () => {
+  it('GREEN, explaining the date was calculated from Expire, when it matches the Rx written date', () => {
+    const r = compareCalculatedC2Written('11/4/26', '2/2/27');
+    expect(r.status).toBe('green');
+    expect(r.reasonCode).toBe('c2_written_from_expire_match');
+    expect(r.explanation).toContain('calculated from Expire');
+  });
+
+  it('RED showing both the calculated date and the Rx date on a mismatch', () => {
+    const r = compareCalculatedC2Written('11/5/26', '2/2/27');
+    expect(r.status).toBe('red');
+    expect(r.explanation).toContain('11/4/2026');
+    expect(r.explanation).toContain('11/5/2026');
+  });
+
+  it('YELLOW when the Rx has no written date or either date is unparseable', () => {
+    expect(compareCalculatedC2Written('', '2/2/27').status).toBe('yellow');
+    expect(compareCalculatedC2Written('11/4/26', 'garbage').status).toBe('yellow');
+    expect(compareCalculatedC2Written('garbage', '2/2/27').status).toBe('yellow');
+  });
+});
+
+describe('compareAvailableForFill', () => {
+  it('GREEN on match across formats, RED on mismatch', () => {
+    expect(compareAvailableForFill('11/30/26', 'Nov 30, 2026').status).toBe('green');
+    expect(compareAvailableForFill('11/30/26', '12/1/26').status).toBe('red');
+  });
+
+  it('YELLOW with a clear explanation when only one side has a date', () => {
+    const noPioneer = compareAvailableForFill('11/30/26', undefined);
+    expect(noPioneer.status).toBe('yellow');
+    expect(noPioneer.explanation).toMatch(/none is entered in PioneerRx/);
+    const noRx = compareAvailableForFill(undefined, '11/30/26');
+    expect(noRx.status).toBe('yellow');
+    expect(noRx.explanation).toMatch(/none was found on the Rx/);
+  });
+});
+
+describe('extractAvailableDateFromText', () => {
+  const phrases: Array<[string, string]> = [
+    ['Available: 11/30/26', '11/30/26'],
+    ['available 11/30/26', '11/30/26'],
+    ['AVAILABLE ON 11/30/2026', '11/30/2026'],
+    ['Avail date: 11/30/26', '11/30/26'],
+    ['DNF 11/30/26', '11/30/26'],
+    ['DNF until 11/30/26', '11/30/26'],
+    ['dnf before 11/30/26', '11/30/26'],
+    ['DNF: 11/30/26', '11/30/26'],
+    ['D.N.F. until 11/30/26', '11/30/26'],
+    ['Do not fill until 11/30/26', '11/30/26'],
+    ['DO NOT FILL BEFORE 11/30/26', '11/30/26'],
+    ['Do not fill prior to 11/30/26', '11/30/26'],
+    ['Not to be filled before 11/30/26', '11/30/26'],
+    ['not to be filled until 11/30/26', '11/30/26'],
+    ['NTB 11/30/26', '11/30/26'],
+    ['Fill on or after 11/30/26', '11/30/26'],
+    ['fill after 11/30/26', '11/30/26'],
+    ['Earliest fill date 11/30/26', '11/30/26'],
+    ['Earliest fill: 11/30/26', '11/30/26'],
+    ['DNF until 11-30-26', '11/30/26'],
+    ['DNF until 11.30.2026', '11/30/2026'],
+    ['DNF until 2026-11-30', '2026-11-30'],
+    ['DNF until Nov 30, 2026', 'Nov 30, 2026']
+  ];
+
+  for (const [text, expected] of phrases) {
+    it(`finds the date in "${text}"`, () => {
+      expect(extractAvailableDateFromText(text)).toBe(expected);
+      expect(parseDate(expected)).toBe('2026-11-30');
+    });
+  }
+
+  it('finds the date inside longer instructions text', () => {
+    expect(extractAvailableDateFromText('Take 1 tablet by mouth twice daily. DNF until 11/30/26. Qty 60')).toBe('11/30/26');
+  });
+
+  it('a DNF phrase with no date is NOT an available date (and no other date is borrowed)', () => {
+    expect(extractAvailableDateFromText('DNF')).toBeUndefined();
+    expect(extractAvailableDateFromText('Do not fill until patient calls')).toBeUndefined();
+    expect(extractAvailableDateFromText('DNF - written 11/4/26')).toBeUndefined();
+    expect(extractAvailableDateFromText('Do not fill after 11/30/26')).toBeUndefined();
+  });
+
+  it('returns undefined for empty text, an invalid date or unrelated words', () => {
+    expect(extractAvailableDateFromText('')).toBeUndefined();
+    expect(extractAvailableDateFromText(undefined)).toBeUndefined();
+    expect(extractAvailableDateFromText('DNF until 13/45/26')).toBeUndefined();
+    expect(extractAvailableDateFromText('Take one tablet daily. Refill 11/30/26')).toBeUndefined();
+  });
+});
+
+describe('isScheduleII', () => {
+  it('recognizes the catalog value "2" and tolerated spellings only', () => {
+    for (const v of ['2', 'II', 'CII', 'C2', 'c-2', '2N']) expect(isScheduleII(v)).toBe(true);
+    for (const v of ['0', '3', '4', '5', '', null, undefined, '12']) expect(isScheduleII(v as string)).toBe(false);
+  });
+});
+
+describe('CatalogDataProvider.resolveDeaScheduleByName', () => {
+  it('is available on the real provider (missing data degrades to null, never throws)', () => {
+    const empty = new CatalogDataProvider('/nonexistent/catalog.json.gz');
+    expect(empty.resolveDeaScheduleByName('Zylodrine 10mg Tablet')).toBeNull();
+  });
+});
+
+describe('verify(): C2 written date calculated from Expire', () => {
+  const base = {
+    source: { dateWritten: '11/4/26', drug: C2_DRUG },
+    entered: { dateWritten: '', expirationDate: '2/2/27', drug: { name: 'Zylodrine 10mg Tablet' } }
+  };
+
+  it('END-TO-END GREEN: Pioneer written blank, Expire 2/2/27, C2, Rx written 11/4/26', () => {
+    const v = verdictOf(verify(base.source, base.entered, provider, withCatalog), 'dateWritten');
+    expect(v.status).toBe('green');
+    expect(v.reasonCode).toBe('c2_written_from_expire_match');
+    expect(v.explanation).toContain('calculated from Expire');
+  });
+
+  it('END-TO-END RED: calculated written date differs from the Rx written date', () => {
+    const v = verdictOf(verify({ ...base.source, dateWritten: '11/9/26' }, base.entered, provider, withCatalog), 'dateWritten');
+    expect(v.status).toBe('red');
+    expect(v.explanation).toContain('11/4/2026');
+    expect(v.explanation).toContain('11/9/2026');
+  });
+
+  it('identifies the C2 by drug name when the Rx has no catalog NDC', () => {
+    const v = verdictOf(
+      verify({ dateWritten: '11/4/26', drug: { name: 'Zylodrine 10mg Tablet' } }, base.entered, provider, withCatalog),
+      'dateWritten'
+    );
+    expect(v.status).toBe('green');
+  });
+
+  it('NO calculation when Pioneer shows a written date (normal comparison, even with Expire present)', () => {
+    const v = verdictOf(
+      verify(base.source, { ...base.entered, dateWritten: '11/9/26' }, provider, withCatalog),
+      'dateWritten'
+    );
+    expect(v.status).toBe('red');
+    expect(v.reasonCode).toBe('date_mismatch');
+    const ok = verdictOf(verify(base.source, { ...base.entered, dateWritten: '11/4/26' }, provider, withCatalog), 'dateWritten');
+    expect(ok.status).toBe('green');
+    expect(ok.reasonCode).toBe('exact_match');
+  });
+
+  it('NO calculation for a non-C2 drug (stays yellow not_provided as today)', () => {
+    const nonC2 = { dateWritten: '11/4/26', drug: { name: 'Quillamine 5mg Tablet', ndc: '99999-0002-02' } };
+    const v = verdictOf(verify(nonC2, { ...base.entered, drug: { name: 'Quillamine 5mg Tablet' } }, provider, withCatalog), 'dateWritten');
+    expect(v.status).toBe('yellow');
+    expect(v.reasonCode).toBe('not_provided');
+  });
+
+  it('NO calculation for a Schedule IV drug', () => {
+    const c4 = { dateWritten: '11/4/26', drug: { name: 'Anything', ndc: '99999-0003-03' } };
+    const v = verdictOf(verify(c4, base.entered, provider, withCatalog), 'dateWritten');
+    expect(v.status).toBe('yellow');
+    expect(v.reasonCode).toBe('not_provided');
+  });
+
+  it('NO calculation when the drug cannot be matched (unknown schedule stays yellow)', () => {
+    const unmatched = { dateWritten: '11/4/26', drug: { name: 'Totally Unknown Drug 1mg' } };
+    const v = verdictOf(
+      verify(unmatched, { ...base.entered, drug: { name: 'Totally Unknown Drug 1mg' } }, provider, withCatalog),
+      'dateWritten'
+    );
+    expect(v.status).toBe('yellow');
+    expect(v.reasonCode).toBe('not_provided');
+  });
+
+  it('NO calculation without catalog evidence at all', () => {
+    const v = verdictOf(verify(base.source, base.entered, provider), 'dateWritten');
+    expect(v.status).toBe('yellow');
+  });
+
+  it('NO calculation when Expire is blank', () => {
+    const v = verdictOf(verify(base.source, { ...base.entered, expirationDate: '' }, provider, withCatalog), 'dateWritten');
+    expect(v.status).toBe('yellow');
+    expect(v.reasonCode).toBe('not_provided');
+  });
+});
+
+describe('verify(): available-for-fill date row', () => {
+  const c2 = { drug: C2_DRUG, dateWritten: '11/4/26' };
+  const enteredC2 = { dateWritten: '', expirationDate: '2/2/27', drug: { name: 'Zylodrine 10mg Tablet' } };
+
+  it('GREEN when the Rx "Available:" label date matches the date entered in Pioneer', () => {
+    const r = verify({ ...c2, availableDate: '11/30/26' }, { ...enteredC2, availableDate: '11/30/2026' }, provider, withCatalog);
+    expect(verdictOf(r, 'availableDate').status).toBe('green');
+    expect(verdictOf(r, 'dateWritten').status).toBe('green');
+  });
+
+  it('RED when the dates differ', () => {
+    const r = verify({ ...c2, availableDate: '11/30/26' }, { ...enteredC2, availableDate: '12/30/2026' }, provider, withCatalog);
+    expect(verdictOf(r, 'availableDate').status).toBe('red');
+  });
+
+  it('finds the Rx date in the notes', () => {
+    const r = verify({ ...c2, notes: 'Please DNF until 11/30/26' }, { ...enteredC2, availableDate: '11/30/2026' }, provider, withCatalog);
+    const v = verdictOf(r, 'availableDate');
+    expect(v.status).toBe('green');
+    expect(v.sourceValue).toBe('11/30/26');
+  });
+
+  it('finds the Rx date in the instructions (sig)', () => {
+    const r = verify(
+      { ...c2, sig: 'Take 1 tablet every 6 hours as needed for pain. Do not fill until 11/30/26' },
+      { ...enteredC2, availableDate: '11/30/2026' },
+      provider,
+      withCatalog
+    );
+    expect(verdictOf(r, 'availableDate').status).toBe('green');
+  });
+
+  it('YELLOW when the Rx has a date but Pioneer has none (C2)', () => {
+    const r = verify({ ...c2, availableDate: '11/30/26' }, enteredC2, provider, withCatalog);
+    const v = verdictOf(r, 'availableDate');
+    expect(v.status).toBe('yellow');
+    expect(v.explanation).toMatch(/none is entered in PioneerRx/);
+  });
+
+  it('YELLOW when Pioneer has a date but the Rx shows none', () => {
+    const r = verify(c2, { ...enteredC2, availableDate: '11/30/2026' }, provider, withCatalog);
+    const v = verdictOf(r, 'availableDate');
+    expect(v.status).toBe('yellow');
+    expect(v.explanation).toMatch(/none was found on the Rx/);
+  });
+
+  it('a dateless DNF yields no available row at all', () => {
+    const r = verify({ ...c2, notes: 'DNF' }, enteredC2, provider, withCatalog);
+    expect(r.verdicts.some((v) => v.field === 'availableDate')).toBe(false);
+  });
+
+  it('non-C2, label-only Available date: legacy mirror behavior is unchanged', () => {
+    const r = verify({ availableDate: '07/19/2026' }, { dateWritten: '7/19/2026' }, provider);
+    const written = verdictOf(r, 'dateWritten');
+    expect(written.reasonCode).toBe('available_date_match');
+    const row = verdictOf(r, 'availableDate');
+    expect(row.status).toBe(written.status);
+    expect(row.enteredValue).toBe('7/19/2026');
+  });
+
+  it('notes/instructions dates never change the written-date verdict for a non-C2 Rx', () => {
+    const r = verify({ dateWritten: '7/1/2026', sig: 'DNF until 7/19/2026' }, { dateWritten: '7/1/2026' }, provider);
+    const written = verdictOf(r, 'dateWritten');
+    expect(written.status).toBe('green');
+    expect(written.reasonCode).toBe('exact_match');
+  });
+});
+
+describe('parseEscriptOcr keeps the Note text for the engine', () => {
+  function row(y: number, tokens: string[]): OcrWord[] {
+    return tokens.map((text, i) => ({ text, x: i * 90, y, w: 80, h: 18 }));
+  }
+
+  it('puts an inline Note value on record.notes, and the engine reads the DNF date from it', () => {
+    const ocr = [
+      ...row(100, ['Patient:', 'Test,', 'Case']),
+      ...row(120, ['Written:', '11/04/2026']),
+      ...row(140, ['Note:', 'DNF', 'until', '11/30/26'])
+    ];
+    const source = parseEscriptOcr(ocr);
+    expect(source.notes).toContain('11/30/26');
+    const r = verify(source, { availableDate: '11/30/2026', dateWritten: '11/4/2026' }, provider, withCatalog);
+    expect(verdictOf(r, 'availableDate').status).toBe('green');
+  });
+});

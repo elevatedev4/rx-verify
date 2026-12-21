@@ -17,10 +17,16 @@ import {
   type VerifyResult
 } from '../types.js';
 import { compareNames } from '../normalize/name.js';
-import { compareDates, compareWrittenOrAvailableDate } from '../normalize/date.js';
+import {
+  compareDates,
+  compareWrittenOrAvailableDate,
+  compareCalculatedC2Written,
+  compareAvailableForFill
+} from '../normalize/date.js';
+import { extractAvailableDateFromText } from '../normalize/available-date.js';
 import { compareAddresses } from '../normalize/address.js';
 import { compareSigs, parseSig } from '../sig/index.js';
-import { compareDrugs, type RxNormProvider, type DrugEquivalenceEvidence } from '../drug/index.js';
+import { compareDrugs, parseNdc, type RxNormProvider, type DrugEquivalenceEvidence } from '../drug/index.js';
 import {
   compareQuantity,
   compareRefills,
@@ -156,6 +162,46 @@ export const PENDING_DRUG_LOOKUP_REASON_CODE = 'pending_lookup';
  */
 export const DISABLED_FIELDS: ReadonlySet<FieldName> = new Set<FieldName>(['patientAddress']);
 
+/**
+ * True when a catalog deaSchedule value means Schedule II. The catalog
+ * stores "2" (see CatalogEntry.deaSchedule); a few tolerated spellings
+ * ("II", "C2", "CII", "2N") are accepted too. Anything else is false.
+ */
+export function isScheduleII(deaSchedule: string | null | undefined): boolean {
+  if (!deaSchedule) return false;
+  return /^(?:c-?)?(?:2|ii)n?$/i.test(deaSchedule.trim());
+}
+
+/**
+ * Schedule II lookup for the C2 written-date calculation. Returns true
+ * ONLY when the drug positively resolves to Schedule II through the
+ * wholesaler catalog already used as drug evidence (same drug match as
+ * the drug verdict: the Rx's written NDC first, then free-text names);
+ * false for any other schedule AND for an unmatched/ambiguous drug —
+ * unknown means no calculation, never a guess.
+ */
+function resolveIsScheduleII(source: ScriptData, entered: EnteredData, evidence: DrugEquivalenceEvidence | undefined): boolean {
+  const catalog = evidence?.catalogProvider;
+  if (!catalog) return false;
+
+  const ndc = source.drug?.ndc ? parseNdc(source.drug.ndc) : null;
+  if (ndc) {
+    const entry = catalog.getByNdc(ndc.normalized11);
+    // The Rx's written NDC is the strongest identity signal: when it is
+    // in the catalog, its schedule decides.
+    if (entry) return isScheduleII(entry.deaSchedule);
+  }
+
+  if (!catalog.resolveDeaScheduleByName) return false;
+  const schedules = [source.drug?.name, entered.drug?.name]
+    .filter((n): n is string => typeof n === 'string' && n.trim() !== '')
+    .map((n) => catalog.resolveDeaScheduleByName?.(n) ?? null)
+    .filter((s): s is string => s !== null);
+  // Every name that resolved must say Schedule II (any disagreement, or
+  // nothing resolving at all, is "unknown").
+  return schedules.length > 0 && schedules.every((s) => isScheduleII(s));
+}
+
 export function verify(
   source: ScriptData,
   entered: EnteredData,
@@ -181,7 +227,40 @@ export function verify(
   // dateWritten verdict — see compareWrittenOrAvailableDate's doc
   // (normalize/date.ts). Behaves exactly like plain compareDates when
   // source.availableDate is absent.
-  const dateWrittenResult = compareWrittenOrAvailableDate(source.dateWritten, source.availableDate, entered.dateWritten);
+  //
+  // C2 feature (Will, HQ MSG#2055): PioneerRx hides the Written date of
+  // a Schedule II Rx once an available-for-fill date is entered, but
+  // still shows Expire — written = Expire - 90 days. Applied ONLY when
+  // PioneerRx's written date is blank AND Expire is present AND the drug
+  // positively resolves to Schedule II; never when PioneerRx shows a
+  // written date, and never for other schedules or an unmatched drug.
+  const enteredWrittenBlank = !entered.dateWritten || !entered.dateWritten.trim();
+  const enteredExpirePresent = !!entered.expirationDate && entered.expirationDate.trim() !== '';
+  const isC2 = resolveIsScheduleII(source, entered, options.evidence);
+  const useC2Calculation = enteredWrittenBlank && enteredExpirePresent && isC2;
+  const dateWrittenResult = useC2Calculation
+    ? compareCalculatedC2Written(source.dateWritten, entered.expirationDate)
+    : compareWrittenOrAvailableDate(source.dateWritten, source.availableDate, entered.dateWritten);
+
+  // Rx-side available-for-fill date: the "Available:" label (source.
+  // availableDate), else a date found in the notes, else in the
+  // instructions (sig) — see normalize/available-date.ts. Only the
+  // label value ever feeds the written-date logic above (unchanged for
+  // non-C2); notes/sig only feed the availableDate row below.
+  const sourceAvailableEffective =
+    stringifyScalar(source.availableDate) ??
+    extractAvailableDateFromText(source.notes) ??
+    extractAvailableDateFromText(source.sig) ??
+    null;
+  const enteredAvailable = stringifyScalar(entered.availableDate);
+  // Legacy behavior (round 5 fix 3) is kept exactly for a non-C2 Rx
+  // whose label-based Available date is the ONLY available-date signal:
+  // the row mirrors the written verdict. Everything else gets the real
+  // Rx-available vs PioneerRx-available comparison.
+  const legacyAvailableMirror = stringifyScalar(source.availableDate) !== null && !isC2 && enteredAvailable === null;
+  const availableDateResult = legacyAvailableMirror
+    ? dateWrittenResult
+    : compareAvailableForFill(sourceAvailableEffective, enteredAvailable);
   const drugResult = options.skipDrugLookup
     ? {
         status: 'yellow' as const,
@@ -204,7 +283,7 @@ export function verify(
   // is rendered — computed once and reused both at construction (below)
   // and in the completeness assertion (further down), so the two can
   // never drift apart.
-  const includeAvailableDate = stringifyScalar(source.availableDate) !== null;
+  const includeAvailableDate = sourceAvailableEffective !== null || enteredAvailable !== null;
 
   const verdicts: FieldVerdict[] = [
     {
@@ -272,9 +351,9 @@ export function verify(
       ? [
           {
             field: 'availableDate' as const,
-            ...dateWrittenResult,
-            sourceValue: stringifyScalar(source.availableDate),
-            enteredValue: stringifyScalar(entered.dateWritten)
+            ...availableDateResult,
+            sourceValue: sourceAvailableEffective,
+            enteredValue: legacyAvailableMirror ? stringifyScalar(entered.dateWritten) : enteredAvailable
           }
         ]
       : []),

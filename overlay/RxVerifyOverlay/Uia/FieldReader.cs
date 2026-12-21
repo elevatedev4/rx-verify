@@ -189,6 +189,12 @@ public sealed class FieldReader
                 Address = ParseAddress(ReadText(FieldMap.EnteredPrescriberAddressId))
             },
             DateWritten = ReadEditOrCombo(FieldMap.EnteredWrittenDateId),
+            // C2 feature (Will, HQ MSG#2055): PioneerRx's Expire field and
+            // its available-for-fill date. The engine calculates the C2
+            // written date from Expire (written = Expire - 90 days) when
+            // PioneerRx's written date is blank.
+            ExpirationDate = ReadEditOrCombo(FieldMap.EnteredExpirationDateId),
+            AvailableDate = ReadEditOrCombo(FieldMap.EnteredAvailableDateId),
             Drug = new DrugDescriptor
             {
                 Name = ReadEditOrCombo(FieldMap.EnteredItemQuickSearchId),
@@ -368,6 +374,11 @@ public sealed class FieldReader
             var record = EscriptTreeParser.Parse(messageNode);
             var notes = EscriptTreeParser.ParseNotes(messageNode);
             SourceNotes = notes;
+            // The engine looks in the note text for an available-for-fill /
+            // DNF date (rx-verify src/normalize/available-date.ts); notes
+            // are otherwise never compared. Set BEFORE the record is cached
+            // below so a cache hit returns it too.
+            if (notes.Count > 0) record.Notes = string.Join(" ", notes);
 
             var (totalFillsSeen, totalFillsPrefix) = EscriptTreeParser.DetectTotalFillsLabel(messageNode);
             RefillsTotalFillsLabelSeen = totalFillsSeen;

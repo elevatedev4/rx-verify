@@ -2891,11 +2891,11 @@ export function parseEscriptOcr(ocr: OcrWord[] | null | undefined): Prescription
       pushMiss('sig', 'directions', 'no-value-paired');
     }
     if (raw.note) {
-      // NOTE: no `notes` field exists on PrescriptionRecord (types.ts) —
-      // mirrors the same, already-documented gap in the retired C#
-      // OcrEscriptParser ("Free-text Notes are NOT extracted"). Parsed
-      // but intentionally dropped rather than invented a new field; see
-      // branch report.
+      // Kept (as `notes`) ONLY so the engine can look for an
+      // available-for-fill / DNF date in it (normalize/available-date.ts,
+      // C2 feature); it is never compared as a field of its own and
+      // never shown.
+      record.notes = raw.note;
     }
     if (raw.substitutions !== undefined) {
       const subs = parseSubstitutionsNotAllowed(raw.substitutions);

@@ -52,6 +52,30 @@ public sealed class PrescriptionRecord
     public Address? PatientAddress { get; set; }
     public Prescriber? Prescriber { get; set; }
     public string? DateWritten { get; set; }
+
+    /// <summary>
+    /// Mirrors types.ts PrescriptionRecord.availableDate. ENTERED side: the
+    /// available-for-fill date shown in PioneerRx (see FieldMap.
+    /// EnteredAvailableDateId). The source side is derived by the engine
+    /// (Available label / notes / sig), so the C# source never sets it.
+    /// </summary>
+    public string? AvailableDate { get; set; }
+
+    /// <summary>
+    /// ENTERED-side only. Mirrors types.ts PrescriptionRecord.expirationDate:
+    /// PioneerRx's "Expire" field (uxExpirationDate). Used by the engine to
+    /// calculate a Schedule II written date (Expire - 90 days) when
+    /// PioneerRx's written date is blank.
+    /// </summary>
+    public string? ExpirationDate { get; set; }
+
+    /// <summary>
+    /// SOURCE-side only. Mirrors types.ts PrescriptionRecord.notes: the
+    /// e-script's note text, joined (see FieldReader.ReadSource). The engine
+    /// only searches it for an available-for-fill / DNF date.
+    /// </summary>
+    public string? Notes { get; set; }
+
     public DrugDescriptor? Drug { get; set; }
     public string? Sig { get; set; }
 
@@ -276,6 +300,10 @@ public static class FieldOrder
         "prescriberPhone",
         "prescriberAddress",
         "dateWritten",
+        // Conditional: the engine only emits this verdict when the Rx or
+        // PioneerRx shows an available-for-fill date (PopulateRows skips a
+        // missing verdict).
+        "availableDate",
         "quantity",
         "refills",
         "daw",
@@ -301,6 +329,7 @@ public static class FieldOrder
         ["prescriberPhone"] = "Phone",
         ["prescriberAddress"] = "Address",
         ["dateWritten"] = "Date Written",
+        ["availableDate"] = "Available Date",
         ["drug"] = "Drug",
         ["sig"] = "Sig / Directions",
         ["quantity"] = "Quantity",
@@ -358,6 +387,7 @@ public static class FieldCategories
         ["prescriberPhone"] = Prescriber,
         ["prescriberAddress"] = Prescriber,
         ["dateWritten"] = Rx,
+        ["availableDate"] = Rx,
         ["drug"] = Rx,
         ["sig"] = Rx,
         ["quantity"] = Rx,

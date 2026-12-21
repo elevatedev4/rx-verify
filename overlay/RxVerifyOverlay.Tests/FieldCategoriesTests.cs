@@ -50,7 +50,7 @@ public class FieldCategoriesTests
         // sig is now folded INTO Rx (no longer its own category) per the
         // pharmacist owner's follow-up request -- drug and sig sit last
         // within Rx since both are inherently fuzzy matches.
-        var rxFields = new[] { "dateWritten", "quantity", "refills", "daw", "drug", "sig" };
+        var rxFields = new[] { "dateWritten", "availableDate", "quantity", "refills", "daw", "drug", "sig" };
         foreach (var field in rxFields)
         {
             Assert.Equal(FieldCategories.Rx, FieldCategories.CategoryByField[field]);

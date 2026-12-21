@@ -149,6 +149,50 @@ export function resolveGcnByName(
   nameIndex: Map<string, string[]>,
   ndcIndex: Map<string, CatalogEntry>
 ): string | null {
+  const candidates = resolveCatalogCandidatesByName(rawName, nameIndex, ndcIndex);
+  if (!candidates) return null;
+
+  const distinctGcns = new Set(
+    candidates.map((c) => c.gcn).filter((g): g is string => typeof g === 'string' && g.length > 0)
+  );
+  if (distinctGcns.size !== 1) return null; // ambiguous (or no candidate had a GCN) -> miss, never a guess
+
+  return [...distinctGcns][0] as string;
+}
+
+/**
+ * Resolve a free-text drug name to the DEA schedule shared by EVERY
+ * catalog candidate it narrows to (same candidate narrowing as
+ * resolveGcnByName — see resolveCatalogCandidatesByName), or null when
+ * there are no candidates, any candidate lacks a schedule, or the
+ * candidates disagree. Conservative on purpose: its only consumer
+ * (engine C2 written-date calculation) must never treat a drug as
+ * Schedule II on a guess.
+ */
+export function resolveDeaScheduleByName(
+  rawName: string,
+  nameIndex: Map<string, string[]>,
+  ndcIndex: Map<string, CatalogEntry>
+): string | null {
+  const candidates = resolveCatalogCandidatesByName(rawName, nameIndex, ndcIndex);
+  if (!candidates) return null;
+  const schedules = new Set<string | null>(candidates.map((c) => c.deaSchedule));
+  if (schedules.size !== 1) return null;
+  const only = [...schedules][0];
+  return typeof only === 'string' && only.length > 0 ? only : null;
+}
+
+/**
+ * Shared name -> narrowed catalog candidates step behind
+ * resolveGcnByName and resolveDeaScheduleByName (extracted unchanged
+ * from resolveGcnByName's original body, so GCN resolution behaves
+ * identically). Returns null on any miss.
+ */
+function resolveCatalogCandidatesByName(
+  rawName: string,
+  nameIndex: Map<string, string[]>,
+  ndcIndex: Map<string, CatalogEntry>
+): CatalogEntry[] | null {
   const normalized = normalizeCatalogText(rawName);
   if (!normalized) return null;
   const tokens = normalized.split(' ').filter(Boolean);
@@ -189,12 +233,7 @@ export function resolveGcnByName(
     candidates = confirmed;
   }
 
-  const distinctGcns = new Set(
-    candidates.map((c) => c.gcn).filter((g): g is string => typeof g === 'string' && g.length > 0)
-  );
-  if (distinctGcns.size !== 1) return null; // ambiguous (or no candidate had a GCN) -> miss, never a guess
-
-  return [...distinctGcns][0] as string;
+  return candidates;
 }
 
 export class CatalogDataProvider {
@@ -221,5 +260,10 @@ export class CatalogDataProvider {
    * instance's loaded (or gracefully empty) indexes. */
   resolveGcnByName(rawName: string): string | null {
     return resolveGcnByName(rawName, this.nameIndex, this.ndcIndex);
+  }
+
+  /** See resolveDeaScheduleByName's doc — that function bound to this instance's indexes. */
+  resolveDeaScheduleByName(rawName: string): string | null {
+    return resolveDeaScheduleByName(rawName, this.nameIndex, this.ndcIndex);
   }
 }

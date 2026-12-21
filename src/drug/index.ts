@@ -2087,8 +2087,15 @@ export interface RxNormEquivalenceProvider {
  * a circular dependency.
  */
 export interface CatalogEquivalenceProvider {
-  getByNdc(ndc11: string): { gcn: string | null } | null;
+  getByNdc(ndc11: string): { gcn: string | null; deaSchedule?: string | null } | null;
   resolveGcnByName(rawName: string): string | null;
+  /**
+   * OPTIONAL: DEA schedule ("2" = Schedule II ...) for a free-text drug
+   * name, or null when unresolved/ambiguous. Used only by the engine's
+   * C2 written-date calculation (see engine/index.ts); compareDrugs
+   * never calls it.
+   */
+  resolveDeaScheduleByName?(rawName: string): string | null;
 }
 
 /**
