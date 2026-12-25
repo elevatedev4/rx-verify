@@ -41,6 +41,16 @@ public enum PosForegroundRule
     SearchDrawersOrNewPioneerWindow
 }
 
+/// <summary>Why a window was accepted as "Search Drawers" (W-T98): its own pid is Pioneer's, it is owned by a Pioneer window, or its process has Pioneer's executable name.</summary>
+public enum SearchDrawersMatchRule
+{
+    Pid,
+    Owner,
+    ProcessName
+}
+
+public readonly record struct SearchDrawersMatch(SaveAsCandidate Window, SearchDrawersMatchRule Rule);
+
 public readonly record struct PosKeyStep(PosKey Key, string? Text, PosForegroundRule Rule, int SettleMs);
 
 public static class PosSummaryPlan
@@ -133,18 +143,69 @@ public static class PosSummaryPlan
     /// contains "Search Drawers". The foreground one wins, then enumeration
     /// order. Null when it is not open. The title is only compared, never logged.
     /// </summary>
-    public static SaveAsCandidate? FindSearchDrawers(IReadOnlyList<SaveAsCandidate> all, int pioneerProcessId, IntPtr foregroundHandle)
+    public static SaveAsCandidate? FindSearchDrawers(IReadOnlyList<SaveAsCandidate> all, int pioneerProcessId, IntPtr foregroundHandle) =>
+        FindSearchDrawersMatch(all, pioneerProcessId, foregroundHandle)?.Window;
+
+    /// <summary>
+    /// W-T98: same search as <see cref="FindSearchDrawers"/>, plus the rule that
+    /// matched. The window may live in a different process than the one
+    /// FindMainWindow picked (Will's log: Pioneer pid 27712, Search Drawers
+    /// pid 24036), so a window whose process is neither Pioneer's pid nor
+    /// owned by a Pioneer window still qualifies when its process has the
+    /// SAME executable name as Pioneer's. Preference: Pioneer pid / owner
+    /// (the foreground one first) over the process-name rule; a window from
+    /// any other app is never matched, whatever its title.
+    /// </summary>
+    public static SearchDrawersMatch? FindSearchDrawersMatch(IReadOnlyList<SaveAsCandidate> all, int pioneerProcessId, IntPtr foregroundHandle)
     {
-        var matches = all
-            .Where(c => c.IsVisible && c.Handle != IntPtr.Zero
-                        && SaveAsDialogMatcher.BelongsToPioneer(c, pioneerProcessId)
-                        && TitleContains(c.Title, SearchDrawersTitle))
-            .ToList();
+        var pioneerName = PioneerProcessName(all, pioneerProcessId);
+
+        var matches = new List<SearchDrawersMatch>();
+        foreach (var c in all)
+        {
+            if (!c.IsVisible || c.Handle == IntPtr.Zero || !TitleContains(c.Title, SearchDrawersTitle)) continue;
+
+            SearchDrawersMatchRule? rule = null;
+            if (pioneerProcessId != 0 && c.ProcessId == pioneerProcessId) rule = SearchDrawersMatchRule.Pid;
+            else if (SaveAsDialogMatcher.BelongsToPioneer(c, pioneerProcessId)) rule = SearchDrawersMatchRule.Owner;
+            else if (pioneerName is not null && string.Equals(c.ProcessName, pioneerName, StringComparison.OrdinalIgnoreCase)) rule = SearchDrawersMatchRule.ProcessName;
+
+            if (rule is { } r) matches.Add(new SearchDrawersMatch(c, r));
+        }
+
         if (matches.Count == 0) return null;
 
-        var foreground = matches.Where(c => foregroundHandle != IntPtr.Zero && c.Handle == foregroundHandle).Select(c => (SaveAsCandidate?)c).FirstOrDefault();
-        return foreground ?? matches[0];
+        // Pioneer-owned (pid / owner) beats the process-name rule; within a tier the foreground window wins, then enumeration order.
+        var tier = matches.Any(m => m.Rule != SearchDrawersMatchRule.ProcessName)
+            ? matches.Where(m => m.Rule != SearchDrawersMatchRule.ProcessName).ToList()
+            : matches;
+        foreach (var m in tier)
+        {
+            if (foregroundHandle != IntPtr.Zero && m.Window.Handle == foregroundHandle) return m;
+        }
+
+        return tier[0];
     }
+
+    /// <summary>The executable name of Pioneer's own process, read off any enumerated window of that pid (null when unknown).</summary>
+    private static string? PioneerProcessName(IReadOnlyList<SaveAsCandidate> all, int pioneerProcessId)
+    {
+        if (pioneerProcessId == 0) return null;
+        foreach (var c in all)
+        {
+            if (c.ProcessId == pioneerProcessId && !string.IsNullOrWhiteSpace(c.ProcessName)) return c.ProcessName;
+        }
+
+        return null;
+    }
+
+    /// <summary>Log text for the rule that matched, e.g. "rule=process-name".</summary>
+    public static string DescribeRule(SearchDrawersMatchRule rule) => rule switch
+    {
+        SearchDrawersMatchRule.Pid => "pid",
+        SearchDrawersMatchRule.Owner => "owner",
+        _ => "process-name"
+    };
 
     /// <summary>
     /// The "Sales Summary Report" window that the POS export left behind:

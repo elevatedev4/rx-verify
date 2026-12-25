@@ -804,9 +804,14 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
     {
         try
         {
-            var windows = EnumerateAllTopLevelWindowsForSaveAs();
+            var windows = EnumerateWindowsForSearchDrawers();
             var foreground = GetForegroundWindow();
-            if (PosSummaryPlan.FindSearchDrawers(windows, _pioneerProcessId, foreground) is not null) return true;
+            var found = PosSummaryPlan.FindSearchDrawersMatch(windows, _pioneerProcessId, foreground);
+            if (found is not null)
+            {
+                log(PosLogPrefix + $"Search Drawers check: found (pid={found.Value.Window.ProcessId}, pioneerPid={_pioneerProcessId}, rule={PosSummaryPlan.DescribeRule(found.Value.Rule)}).");
+                return true;
+            }
 
             log(PosLogPrefix + PosSummaryPlan.DescribePioneerWindows(windows, _pioneerProcessId, foreground));
             return false;
@@ -848,16 +853,17 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
             if (_mainWindow is null) return ReportRunResult.Failed("PioneerRx main window not found", stopwatch.Elapsed);
 
             // ---- 1: the start screen must be open ------------------------
-            var drawers = PosSummaryPlan.FindSearchDrawers(EnumerateAllTopLevelWindowsForSaveAs(), _pioneerProcessId, GetForegroundWindow());
-            if (drawers is null)
+            var drawersMatch = PosSummaryPlan.FindSearchDrawersMatch(EnumerateWindowsForSearchDrawers(), _pioneerProcessId, GetForegroundWindow());
+            if (drawersMatch is null)
             {
                 L(PosSummaryPlan.OpenSearchDrawersMessage);
                 return ReportRunResult.Failed("Open Pioneer's Search Drawers screen first - nothing was sent", stopwatch.Elapsed);
             }
 
-            var drawersHandle = drawers.Value.Handle;
+            var drawers = drawersMatch.Value.Window;
+            var drawersHandle = drawers.Handle;
             _searchDrawersHandle = drawersHandle;
-            L($"step 1: Search Drawers window found (class='{drawers.Value.ClassName}', pid={drawers.Value.ProcessId}, foreground={(GetForegroundWindow() == drawersHandle ? "yes" : "no")}).");
+            L($"step 1: Search Drawers window found (class='{drawers.ClassName}', pid={drawers.ProcessId}, pioneerPid={_pioneerProcessId}, rule={PosSummaryPlan.DescribeRule(drawersMatch.Value.Rule)}, foreground={(GetForegroundWindow() == drawersHandle ? "yes" : "no")}).");
 
             if (!EnsureHandleForeground(drawersHandle))
             {
@@ -4413,6 +4419,48 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
         }
 
         return new SaveAsWindowSnapshot(topLevel, owned, children);
+    }
+
+    /// <summary>
+    /// W-T98: the window list for the Search Drawers search only. The plain enumeration
+    /// (polled every few hundred ms elsewhere) stays free of process lookups; here the
+    /// executable name is filled in only for Pioneer's own pid and for windows titled like
+    /// Search Drawers. A null name just means that window can only match by pid / owner.
+    /// </summary>
+    private List<SaveAsCandidate> EnumerateWindowsForSearchDrawers()
+    {
+        var all = EnumerateAllTopLevelWindowsForSaveAs();
+        var names = new Dictionary<int, string?>();
+        for (var i = 0; i < all.Count; i++)
+        {
+            var c = all[i];
+            var isPioneer = _pioneerProcessId != 0 && c.ProcessId == _pioneerProcessId;
+            if (!isPioneer && !(c.IsVisible && PosSummaryPlan.TitleContains(c.Title, PosSummaryPlan.SearchDrawersTitle))) continue;
+            all[i] = c with { ProcessName = ProcessNameOf(c.ProcessId, names) };
+        }
+
+        return all;
+    }
+
+    /// <summary>Executable name (no path) of a process, cached per call; null when it cannot be read.</summary>
+    private static string? ProcessNameOf(int pid, Dictionary<int, string?> cache)
+    {
+        if (pid <= 0) return null;
+        if (cache.TryGetValue(pid, out var cached)) return cached;
+
+        string? name = null;
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            name = process.ProcessName;
+        }
+        catch
+        {
+            // Exited or not readable - no name.
+        }
+
+        cache[pid] = name;
+        return name;
     }
 
     private static SaveAsCandidate DescribePioneerWindow(IntPtr hWnd, IntPtr ownerOrHost)
