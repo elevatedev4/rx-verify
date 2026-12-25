@@ -481,6 +481,96 @@ public class DailySalesPlanTests
             Assert.NotNull(PosSummaryPlan.FindSearchDrawers(all, Pid, IntPtr.Zero));
         }
 
+        private const int OtherPid = 24036;
+        private const string PioneerExe = "SyntheticPioneer";
+
+        private static SaveAsCandidate WithExe(string title, long handle, int pid, string? exe, long owner = 0, int ownerPid = 0) =>
+            new(title, "WindowsForms10.Window.8.app.0", pid, new IntPtr(handle), new IntPtr(owner), ownerPid, true, exe);
+
+        [Fact]
+        public void SamePidMatchesByPidRule()
+        {
+            var all = new List<SaveAsCandidate> { WithExe("Rx Queue", 1, Pid, PioneerExe), WithExe("Search Drawers", 2, Pid, PioneerExe) };
+
+            var match = PosSummaryPlan.FindSearchDrawersMatch(all, Pid, IntPtr.Zero);
+
+            Assert.Equal(new IntPtr(2), match!.Value.Window.Handle);
+            Assert.Equal(SearchDrawersMatchRule.Pid, match.Value.Rule);
+        }
+
+        [Fact]
+        public void DifferentPidWithPioneersExecutableNameMatchesByProcessNameRule()
+        {
+            var all = new List<SaveAsCandidate> { WithExe("Rx Queue", 1, Pid, PioneerExe), WithExe("Search Drawers", 2, OtherPid, "syntheticpioneer") };
+
+            var match = PosSummaryPlan.FindSearchDrawersMatch(all, Pid, IntPtr.Zero);
+
+            Assert.Equal(new IntPtr(2), match!.Value.Window.Handle);
+            Assert.Equal(SearchDrawersMatchRule.ProcessName, match.Value.Rule);
+            Assert.Equal("process-name", PosSummaryPlan.DescribeRule(match.Value.Rule));
+            Assert.NotNull(PosSummaryPlan.FindSearchDrawers(all, Pid, IntPtr.Zero));
+        }
+
+        [Fact]
+        public void AWindowOwnedByAPioneerWindowMatchesByOwnerRuleEvenFromAnotherExecutable()
+        {
+            var all = new List<SaveAsCandidate> { WithExe("Rx Queue", 1, Pid, PioneerExe), WithExe("Search Drawers", 2, OtherPid, "SomethingElse", owner: 1, ownerPid: Pid) };
+
+            var match = PosSummaryPlan.FindSearchDrawersMatch(all, Pid, IntPtr.Zero);
+
+            Assert.Equal(SearchDrawersMatchRule.Owner, match!.Value.Rule);
+            Assert.Equal("owner", PosSummaryPlan.DescribeRule(match.Value.Rule));
+        }
+
+        [Fact]
+        public void AnUnrelatedAppWithTheSameTitleIsRejected()
+        {
+            var all = new List<SaveAsCandidate> { WithExe("Rx Queue", 1, Pid, PioneerExe), WithExe("Search Drawers", 2, OtherPid, "SomeOtherApp") };
+
+            Assert.Null(PosSummaryPlan.FindSearchDrawersMatch(all, Pid, IntPtr.Zero));
+            Assert.Null(PosSummaryPlan.FindSearchDrawers(all, Pid, new IntPtr(2)));
+        }
+
+        [Fact]
+        public void AnUnknownProcessNameOrUnknownPioneerNameNeverMatchesByName()
+        {
+            // The other window's name could not be read.
+            var noName = new List<SaveAsCandidate> { WithExe("Rx Queue", 1, Pid, PioneerExe), WithExe("Search Drawers", 2, OtherPid, null) };
+            Assert.Null(PosSummaryPlan.FindSearchDrawersMatch(noName, Pid, IntPtr.Zero));
+
+            // Pioneer's own name is unknown, so null == null must not count as a match.
+            var noPioneerName = new List<SaveAsCandidate> { WithExe("Rx Queue", 1, Pid, null), WithExe("Search Drawers", 2, OtherPid, null) };
+            Assert.Null(PosSummaryPlan.FindSearchDrawersMatch(noPioneerName, Pid, IntPtr.Zero));
+
+            // No Pioneer pid at all.
+            var noPid = new List<SaveAsCandidate> { WithExe("Search Drawers", 2, OtherPid, PioneerExe) };
+            Assert.Null(PosSummaryPlan.FindSearchDrawersMatch(noPid, 0, IntPtr.Zero));
+        }
+
+        [Fact]
+        public void APioneerOwnedWindowBeatsAProcessNameMatchEvenWhenTheOtherIsInFront()
+        {
+            var all = new List<SaveAsCandidate>
+            {
+                WithExe("Search Drawers", 2, OtherPid, PioneerExe),
+                WithExe("Search Drawers", 3, Pid, PioneerExe)
+            };
+
+            var match = PosSummaryPlan.FindSearchDrawersMatch(all, Pid, new IntPtr(2));
+
+            Assert.Equal(new IntPtr(3), match!.Value.Window.Handle);
+            Assert.Equal(SearchDrawersMatchRule.Pid, match.Value.Rule);
+        }
+
+        [Fact]
+        public void AHiddenProcessNameMatchIsIgnored()
+        {
+            var hidden = new SaveAsCandidate("Search Drawers", "WindowsForms10.Window.8.app.0", OtherPid, new IntPtr(2), IntPtr.Zero, 0, false, PioneerExe);
+            var all = new List<SaveAsCandidate> { WithExe("Rx Queue", 1, Pid, PioneerExe), hidden };
+
+            Assert.Null(PosSummaryPlan.FindSearchDrawersMatch(all, Pid, IntPtr.Zero));
+        }
+
         [Fact]
         public void NotOpenHiddenOrAnotherAppsSearchDrawersIsNotFound()
         {

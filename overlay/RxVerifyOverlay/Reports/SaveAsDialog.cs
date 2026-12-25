@@ -21,6 +21,9 @@ namespace RxVerifyOverlay.Reports;
 /// <paramref name="OwnerHandle"/>/<paramref name="OwnerProcessId"/> are the
 /// GW_OWNER window and its process, so a dialog that lives in another
 /// process but is OWNED by a Pioneer window still counts as Pioneer's.
+/// <paramref name="ProcessName"/> is the executable name of <paramref name="ProcessId"/>
+/// (no path, no extension) when the enumerator could read it, else null; only
+/// the Search Drawers detector uses it (W-T98).
 /// </summary>
 public readonly record struct SaveAsCandidate(
     string Title,
@@ -29,7 +32,8 @@ public readonly record struct SaveAsCandidate(
     IntPtr Handle,
     IntPtr OwnerHandle,
     int OwnerProcessId,
-    bool IsVisible);
+    bool IsVisible,
+    string? ProcessName = null);
 
 /// <summary>How strongly a window looks like the Save As dialog. Lower is better.</summary>
 public enum SaveAsMatchTier
