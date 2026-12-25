@@ -804,7 +804,7 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
     {
         try
         {
-            var windows = EnumerateAllTopLevelWindowsForSaveAs();
+            var windows = EnumerateWindowsForSearchDrawers();
             var foreground = GetForegroundWindow();
             var found = PosSummaryPlan.FindSearchDrawersMatch(windows, _pioneerProcessId, foreground);
             if (found is not null)
@@ -853,7 +853,7 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
             if (_mainWindow is null) return ReportRunResult.Failed("PioneerRx main window not found", stopwatch.Elapsed);
 
             // ---- 1: the start screen must be open ------------------------
-            var drawersMatch = PosSummaryPlan.FindSearchDrawersMatch(EnumerateAllTopLevelWindowsForSaveAs(), _pioneerProcessId, GetForegroundWindow());
+            var drawersMatch = PosSummaryPlan.FindSearchDrawersMatch(EnumerateWindowsForSearchDrawers(), _pioneerProcessId, GetForegroundWindow());
             if (drawersMatch is null)
             {
                 L(PosSummaryPlan.OpenSearchDrawersMessage);
@@ -4271,10 +4271,7 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
     /// </summary>
     private static List<SaveAsCandidate> EnumerateAllTopLevelWindowsForSaveAs()
     {
-        // ProcessName (W-T98) is read once per pid per enumeration. A null name (process gone or access denied)
-        // just means that window can only match by pid / owner.
         var result = new List<SaveAsCandidate>();
-        var processNames = new Dictionary<int, string?>();
 
         try
         {
@@ -4301,7 +4298,7 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
                     uint ownerPid = 0;
                     if (owner != IntPtr.Zero) GetWindowThreadProcessId(owner, out ownerPid);
 
-                    result.Add(new SaveAsCandidate(title, className.ToString(), (int)pid, hWnd, owner, (int)ownerPid, visible, ProcessNameOf((int)pid, processNames)));
+                    result.Add(new SaveAsCandidate(title, className.ToString(), (int)pid, hWnd, owner, (int)ownerPid, visible));
                 }
                 catch
                 {
@@ -4424,7 +4421,28 @@ public sealed class PioneerReportDriver : IPioneerReportDriver
         return new SaveAsWindowSnapshot(topLevel, owned, children);
     }
 
-    /// <summary>Executable name (no path) of a process, cached per enumeration; null when it cannot be read.</summary>
+    /// <summary>
+    /// W-T98: the window list for the Search Drawers search only. The plain enumeration
+    /// (polled every few hundred ms elsewhere) stays free of process lookups; here the
+    /// executable name is filled in only for Pioneer's own pid and for windows titled like
+    /// Search Drawers. A null name just means that window can only match by pid / owner.
+    /// </summary>
+    private List<SaveAsCandidate> EnumerateWindowsForSearchDrawers()
+    {
+        var all = EnumerateAllTopLevelWindowsForSaveAs();
+        var names = new Dictionary<int, string?>();
+        for (var i = 0; i < all.Count; i++)
+        {
+            var c = all[i];
+            var isPioneer = _pioneerProcessId != 0 && c.ProcessId == _pioneerProcessId;
+            if (!isPioneer && !(c.IsVisible && PosSummaryPlan.TitleContains(c.Title, PosSummaryPlan.SearchDrawersTitle))) continue;
+            all[i] = c with { ProcessName = ProcessNameOf(c.ProcessId, names) };
+        }
+
+        return all;
+    }
+
+    /// <summary>Executable name (no path) of a process, cached per call; null when it cannot be read.</summary>
     private static string? ProcessNameOf(int pid, Dictionary<int, string?> cache)
     {
         if (pid <= 0) return null;
