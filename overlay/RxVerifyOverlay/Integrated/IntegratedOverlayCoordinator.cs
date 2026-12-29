@@ -211,7 +211,7 @@ public sealed class IntegratedOverlayCoordinator
 
     /// <summary>
     /// ITEM 2: true while the pharmacist has hidden the verdict BOXES
-    /// layer via the control box's checkbox or the global `\` hotkey (the
+    /// layer via the control box's checkbox (the
     /// control box itself stays up either way). Deliberately session-only
     /// — an in-memory field, never written to OverlaySettings/settings.json
     /// — so a pharmacist can never inherit a hidden overlay left over from
@@ -1369,7 +1369,7 @@ public sealed class IntegratedOverlayCoordinator
     /// windows if they were ever created. Item 8 ("shutdown runs cleanly
     /// ... window closes shouldn't throw on exit"): each Close() is
     /// wrapped independently so a problem closing one window (e.g.
-    /// ControlBoxWindow's own hotkey-unregister cleanup — see its
+    /// ControlBoxWindow's own settings-popup cleanup — see its
     /// OnClosed, which already guards itself, but this is a second layer)
     /// can never stop the other from closing or block MainWindow's own
     /// Closed handler (which calls this) from finishing its own shutdown
