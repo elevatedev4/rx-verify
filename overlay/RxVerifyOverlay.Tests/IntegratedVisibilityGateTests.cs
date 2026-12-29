@@ -82,7 +82,7 @@ public class IntegratedVisibilityGateTests
     [Fact]
     public void BoxesHideWhenPharmacistHidThemViaToggle()
     {
-        // Round 4 item 2 — the control box's "hide overlay" checkbox / `\` hotkey.
+        // Round 4 item 2 — the control box's "hide overlay" checkbox.
         Assert.False(IntegratedVisibilityGate.ShouldShowBoxes(
             isAttached: true, isForeground: true, isMaximized: true, hasVerifiableContent: true,
             hasResolvableFieldRects: true, isHiddenByToggle: true, commonTabState: CommonTabState.Unknown));

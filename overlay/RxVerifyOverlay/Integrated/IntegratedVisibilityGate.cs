@@ -36,7 +36,7 @@ public static class IntegratedVisibilityGate
     /// whenever commonTabState is Unknown or On — see
     /// IntegratedOverlayCoordinator's doc), or the pharmacist has hidden
     /// the overlay themselves (round 4 item 2 — the control box's
-    /// checkbox / the global `\` hotkey).
+    /// checkbox).
     /// </summary>
     public static bool ShouldShowBoxes(bool isAttached, bool isForeground, bool isMaximized, bool hasVerifiableContent, bool hasResolvableFieldRects, bool isHiddenByToggle, CommonTabState commonTabState)
     {

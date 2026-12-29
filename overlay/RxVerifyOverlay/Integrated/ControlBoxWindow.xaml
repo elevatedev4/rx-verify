@@ -50,7 +50,7 @@
         to ONE slim row. Everything the pharmacist touches rarely now
         lives behind SettingsButton's cog flyout (SettingsPopup, below) —
         the Method (OCR/Escript) and Display (Integrated/Separate) toggle
-        groups, the Hide (\) checkbox, the Mode (Verify/Order) dropdown,
+        groups, the Hide checkbox, the Mode (Verify/Order) dropdown,
         and "Full view"/"Copy (safe)". The always-visible row keeps only
         what changes or gets clicked every refresh: the status/timing
         text, Refresh, Feedback, the update dot (conditional), the cog
@@ -308,7 +308,7 @@
             Content is the OLD row-2 verbatim, MOVED here (not duplicated
             — each control has exactly one live instance, same as
             before): Method (Source) toggle group, Display (View) toggle
-            group, the Hide (\) checkbox, the Mode (Verify/Order)
+            group, the Hide checkbox, the Mode (Verify/Order)
             dropdown, "Full view", and "Copy (safe)" — same x:Name's
             where code-behind reads one by name (the toggles/checkbox/
             combo), same Click/Checked/SelectionChanged handlers, same
@@ -350,13 +350,12 @@
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                         <!--
                             Item 2: hides the verdict BOXES layer only (this
-                            control box stays up) — kept in sync with the global
-                            `\` hotkey (see code-behind's RegisterHotKey/WndProc);
+                            control box stays up);
                             session-only, always starts unchecked on app restart
                             (never persisted to settings.json) so a pharmacist can
                             never inherit a hidden overlay from a previous shift.
                         -->
-                        <CheckBox x:Name="HideOverlayCheckBox" Content="Hide (\)" VerticalAlignment="Center" Margin="0,0,8,0" Checked="OnHideOverlayToggled" Unchecked="OnHideOverlayToggled" ToolTip="Hide overlay (\)" />
+                        <CheckBox x:Name="HideOverlayCheckBox" Content="Hide" VerticalAlignment="Center" Margin="0,0,8,0" Checked="OnHideOverlayToggled" Unchecked="OnHideOverlayToggled" ToolTip="Hide overlay" />
                         <!--
                             MODE DROPDOWN (owner spec, 2026-08-14) — REPLACES the
                             old "Order Assist" checkbox. Two items only:
