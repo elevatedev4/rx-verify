@@ -142,8 +142,12 @@ public class ReportCatalogTests
     }
 
     [Fact]
-    public void OnlyInventoryValuationHasTrailingKeys()
+    public void OnlyInventoryValuationAndSalesSummaryHaveTrailingKeys()
     {
+        // Sales Summary: one Tab before F12 (Will's recording, 2026-12-28).
+        var salesSummary = ReportCatalog.FindByKey(ReportCatalog.SalesSummaryKey)!;
+        Assert.Equal(new[] { ReportParameterKeyActionKind.Tab }, salesSummary.TrailingKeys);
+
         // Reviewer round 4 correction: the macro's own trailing F12
         // (%date_text%<TAB><ARROW DOWN><F12><F12>) is part of TrailingKeys
         // too, not collapsed away - ReportParameterKeyPlan.Build appends a
@@ -153,7 +157,7 @@ public class ReportCatalogTests
             new[] { ReportParameterKeyActionKind.Tab, ReportParameterKeyActionKind.ArrowDown, ReportParameterKeyActionKind.F12 },
             inventoryValuation.TrailingKeys);
 
-        foreach (var entry in ReportCatalog.All.Where(e => e.Key != ReportCatalog.InventoryValuationKey))
+        foreach (var entry in ReportCatalog.All.Where(e => e.Key != ReportCatalog.InventoryValuationKey && e.Key != ReportCatalog.SalesSummaryKey))
         {
             Assert.Null(entry.TrailingKeys);
         }

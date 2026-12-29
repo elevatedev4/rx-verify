@@ -212,8 +212,10 @@ public sealed class ReportsCoordinator
             return new DailyRunSummary(0, steps.Count, null, null, false, NeedsSearchDrawers: true);
         }
 
-        // Macro: <date><ALT>e<date> - Alt+e reaches the End field (Tab only as the driver's fallback).
-        var salesEntry = ReportCatalog.FindByKey(ReportCatalog.SalesSummaryKey)! with { EndFieldAccelerator = DailySalesPlan.EndFieldAccelerator };
+        // Macro: <date><ALT>e<date> - Alt+e reaches the End field (the catalog's Tabs only as the driver's fallback).
+        // TrailingKeys cleared: the daily macro goes straight from the end date to F12; the
+        // monthly row's trailing Tab is from Will's recording of the monthly run.
+        var salesEntry = ReportCatalog.FindByKey(ReportCatalog.SalesSummaryKey)! with { EndFieldAccelerator = DailySalesPlan.EndFieldAccelerator, TrailingKeys = null };
         var posEntry = ReportCatalog.FindByKey(ReportCatalog.PosDailyKey)!;
         var saved = 0;
 

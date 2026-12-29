@@ -90,8 +90,9 @@ public enum ReportOutputFormat
 /// <param name="TrailingKeys">
 /// Round 4 fix, reviewer round 4 correction. Extra keys
 /// ReportParameterKeyPlan sends AFTER the last date is typed — null/empty
-/// (the default) for every report whose macro goes straight to
-/// &lt;F12&gt;. Only Inventory Valuation's macro has any (Tab, Arrow Down,
+/// (the default) for every report that goes straight to
+/// &lt;F12&gt;. Sales Summary has one Tab (Will's recording, 2026-12-28);
+/// Inventory Valuation's macro has Tab, Arrow Down,
 /// then its OWN trailing F12 — its macro is literally
 /// %date_text%&lt;TAB&gt;&lt;ARROW DOWN&gt;&lt;F12&gt;&lt;F12&gt;, two F12s
 /// back to back: the first is part of this list, the second is the
@@ -231,9 +232,15 @@ public static class ReportCatalog
             OutputFormat: ReportOutputFormat.Pdf,
             SaveName: "Sales Summary",
             Enabled: true,
-            // Macro "Sales summary": %start_date_text%<TAB>%date_text%<F12> — no leading tabs, single tab between dates, 6s report_run_time.
-            TabsBetweenDates: 1,
-            MacroRunTime: TimeSpan.FromSeconds(6)),
+            // Will's own recording of this report, 2026-12-28: start date,
+            // Tab, Tab, end date, Tab, F12. The old macro "Sales summary"
+            // (%start_date_text%<TAB>%date_text%<F12>) is one Tab short
+            // between the dates, as on the A/R Control Balance popup - do
+            // not revert to it. 6s report_run_time is from the macro.
+            // The daily per-day run drops the trailing Tab (ReportsCoordinator).
+            TabsBetweenDates: 2,
+            MacroRunTime: TimeSpan.FromSeconds(6),
+            TrailingKeys: new[] { ReportParameterKeyActionKind.Tab }),
 
         new(
             Key: PaymentsKey,
