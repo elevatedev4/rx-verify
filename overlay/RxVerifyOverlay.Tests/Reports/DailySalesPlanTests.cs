@@ -172,22 +172,24 @@ public class DailySalesPlanTests
         private static readonly DateTime Day = new(2026, 10, 3);
 
         [Fact]
-        public void TheDailyPlanIsBeginAltEEndF12WithTheMonthlyTabsOnlyAsTheFallback()
+        public async Task TheDailyRunSendsBeginAltEEndF12WithTwoTabsOnlyAsTheFallback()
         {
-            var daily = Sales with { EndFieldAccelerator = DailySalesPlan.EndFieldAccelerator };
+            var driver = new FakeReportDriver();
+            var coordinator = new ReportsCoordinator(driver, appLog: _ => { }, runLog: (_, _, _) => { });
 
-            var plan = ReportParameterKeyPlan.Build(daily, Day, Day);
+            await coordinator.RunDailyAsync(DailySalesPlan.Build(Day, Day, Folder, false, true), _ => { }, CancellationToken.None);
+            var item = Assert.Single(driver.Items);
+            var plan = ReportParameterKeyPlan.Build(item.Entry, item.Begin, item.End);
 
             Assert.Equal(
                 new[]
                 {
                     ReportParameterKeyAction.TypeText("10-03-2026"),
-                    ReportParameterKeyAction.AltKey("e", Sales.TabsBetweenDates),
+                    ReportParameterKeyAction.AltKey("e", 2),
                     ReportParameterKeyAction.TypeText("10-03-26"),
                     ReportParameterKeyAction.F12()
                 },
                 plan);
-            Assert.DoesNotContain(plan, a => a.Kind == ReportParameterKeyActionKind.Tab);
         }
 
         [Fact]
@@ -196,7 +198,7 @@ public class DailySalesPlanTests
             var plan = ReportParameterKeyPlan.Build(Sales, new DateTime(2026, 10, 1), new DateTime(2026, 10, 31));
 
             Assert.DoesNotContain(plan, a => a.Kind == ReportParameterKeyActionKind.AltKey);
-            Assert.Equal(Sales.TabsBetweenDates, plan.Count(a => a.Kind == ReportParameterKeyActionKind.Tab));
+            Assert.Equal(3, plan.Count(a => a.Kind == ReportParameterKeyActionKind.Tab)); // two between the dates, one before F12
             Assert.Null(Sales.EndFieldAccelerator);
         }
 

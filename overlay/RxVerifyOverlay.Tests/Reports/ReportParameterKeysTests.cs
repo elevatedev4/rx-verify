@@ -138,9 +138,9 @@ public class ReportParameterKeysTests
     }
 
     [Fact]
-    public void DateRangeEntryWithNoLeadingTabsAndOneTabBetweenDates()
+    public void SalesSummaryTypesStartTabTabEndTabF12()
     {
-        // SalesSummaryKey's macro ("Accrual system"): %start_date_text%<TAB>%date_text%<F12> - no leading tabs, one tab between dates.
+        // Will's recording of the Sales Summary report, 2026-12-28.
         var entry = ReportCatalog.FindByKey(ReportCatalog.SalesSummaryKey)!;
         var begin = new DateTime(2026, 8, 1);
         var end = new DateTime(2026, 8, 31);
@@ -151,7 +151,9 @@ public class ReportParameterKeysTests
         {
             ReportParameterKeyAction.TypeText("08-01-2026"),
             ReportParameterKeyAction.Tab(),
+            ReportParameterKeyAction.Tab(),
             ReportParameterKeyAction.TypeText("08-31-26"),
+            ReportParameterKeyAction.Tab(),
             ReportParameterKeyAction.F12(),
         };
 

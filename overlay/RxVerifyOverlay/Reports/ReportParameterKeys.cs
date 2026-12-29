@@ -171,10 +171,11 @@ public static class ReportParameterKeyPlan
     }
 
     /// <summary>
-    /// Only Inventory Valuation has any today (Tab, Arrow Down, F12 — see
-    /// its ReportCatalog entry comment, matching its macro's own trailing
-    /// &lt;TAB&gt;&lt;ARROW DOWN&gt;&lt;F12&gt; before the run F12); every
-    /// other report's TrailingKeys is null/empty and this is a no-op.
+    /// Inventory Valuation has Tab, Arrow Down, F12 (see its ReportCatalog
+    /// entry comment, matching its macro's own trailing
+    /// &lt;TAB&gt;&lt;ARROW DOWN&gt;&lt;F12&gt; before the run F12) and Sales
+    /// Summary has one Tab; every other report's TrailingKeys is null/empty
+    /// and this is a no-op.
     ///
     /// Round 4 reviewer fix (blocking finding 3): the macro's OWN trailing
     /// F12 (Inventory Valuation: %date_text%&lt;TAB&gt;&lt;ARROW DOWN&gt;&lt;F12&gt;&lt;F12&gt;)
